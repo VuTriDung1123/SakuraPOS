@@ -1,5 +1,8 @@
 <RCC>
     <qresource prefix="/qt/qml/sakurapos">
         <file>main.qml</file>
+        <file>LoginPage.qml</file>
+        <file>AdminPage.qml</file>
+        <file>PosPage.qml</file>
     </qresource>
 </RCC>

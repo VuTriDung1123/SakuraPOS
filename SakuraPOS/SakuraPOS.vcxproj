@@ -93,13 +93,28 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="CartModel.cpp" />
+    <ClCompile Include="CategoryModel.cpp" />
     <ClCompile Include="DatabaseManager.cpp" />
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="ProductModel.cpp" />
+    <None Include="PosPage.qml" />
     <QtRcc Include="qml.qrc" />
+    <None Include="AdminPage.qml" />
+    <None Include="LoginPage.qml" />
     <None Include="main.qml" />
   </ItemGroup>
   <ItemGroup>
     <QtMoc Include="DatabaseManager.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <QtMoc Include="ProductModel.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <QtMoc Include="CategoryModel.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <QtMoc Include="CartModel.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Condition="Exists('$(QtMsBuild)\qt.targets')">

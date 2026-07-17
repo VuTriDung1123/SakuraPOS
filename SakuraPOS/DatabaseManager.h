@@ -28,7 +28,16 @@ public:
     // --- CÁC HÀM NGHIỆP VỤ THỰC TẾ ---
 
     // 1. Phân hệ User (Xác thực)
-    bool verifyLogin(const QString& username, const QString& password, QString& outRole, QString& outFullName);
+    Q_INVOKABLE QVariantMap loginUser(const QString& username, const QString& password);
+
+    // --- Phân hệ Admin ---
+    Q_INVOKABLE bool addCategory(const QString& categoryName);
+    Q_INVOKABLE bool deleteProduct(int productId);
+    Q_INVOKABLE QVariantList getAllOrders();
+    Q_INVOKABLE bool deleteCategory(int categoryId);
+    Q_INVOKABLE bool addProduct(int categoryId, const QString& name, double price, const QString& imagePath);
+    // --- Phân hệ Nhân viên ---
+    Q_INVOKABLE bool addUser(const QString& username, const QString& password, const QString& fullName);
 
     // 2. Phân hệ Menu (Lấy danh mục & Món ăn)
     QVariantList getCategories();

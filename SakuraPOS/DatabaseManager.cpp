@@ -130,23 +130,6 @@ bool DatabaseManager::createDefaultAdmin()
     return false;
 }
 
-bool DatabaseManager::verifyLogin(const QString& username, const QString& password, QString& outRole, QString& outFullName)
-{
-    // Băm mật khẩu người dùng nhập vào để so sánh với DB
-    QByteArray passwordHash = QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex();
-
-    QSqlQuery query(m_db);
-    query.prepare("SELECT full_name, role FROM Users WHERE username = :username AND password_hash = :hash");
-    query.bindValue(":username", username);
-    query.bindValue(":hash", passwordHash);
-
-    if (query.exec() && query.next()) {
-        outFullName = query.value("full_name").toString();
-        outRole = query.value("role").toString();
-        return true;
-    }
-    return false;
-}
 
 QVariantList DatabaseManager::getCategories()
 {
@@ -212,5 +195,100 @@ bool DatabaseManager::addOrderDetail(int orderId, int productId, int quantity, d
     query.bindValue(":price", unitPrice);
     query.bindValue(":notes", notes);
 
+    return query.exec();
+}
+
+QVariantMap DatabaseManager::loginUser(const QString& username, const QString& password)
+{
+    QVariantMap result;
+    result["success"] = false;
+
+    QByteArray passwordHash = QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex();
+
+    QSqlQuery query(m_db);
+    // Lấy thêm user_id để sau này lưu vào hóa đơn
+    query.prepare("SELECT user_id, full_name, role FROM Users WHERE username = :username AND password_hash = :hash");
+    query.bindValue(":username", username);
+    query.bindValue(":hash", passwordHash);
+
+    if (query.exec() && query.next()) {
+        result["success"] = true;
+        result["userId"] = query.value("user_id").toInt();
+        result["fullName"] = query.value("full_name").toString();
+        result["role"] = query.value("role").toString();
+    }
+    return result;
+}
+
+bool DatabaseManager::deleteCategory(int categoryId)
+{
+    QSqlQuery query(m_db);
+
+    // 1. Phải xóa các món ăn thuộc danh mục này trước (Gỡ lỗi khóa ngoại)
+    query.prepare("DELETE FROM Products WHERE category_id = :id");
+    query.bindValue(":id", categoryId);
+    query.exec();
+
+    // 2. Sau đó mới xóa danh mục
+    query.prepare("DELETE FROM Categories WHERE category_id = :id");
+    query.bindValue(":id", categoryId);
+    return query.exec();
+}
+
+bool DatabaseManager::addUser(const QString& username, const QString& password, const QString& fullName)
+{
+    // Mã hóa mật khẩu nhân viên trước khi lưu
+    QByteArray passwordHash = QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex();
+
+    QSqlQuery query(m_db);
+    // Mặc định gán quyền là 'Cashier' (Thu ngân)
+    query.prepare("INSERT INTO Users (username, password_hash, full_name, role) VALUES (:username, :hash, :fullname, 'Cashier')");
+    query.bindValue(":username", username);
+    query.bindValue(":hash", passwordHash);
+    query.bindValue(":fullname", fullName);
+
+    return query.exec();
+}
+
+bool DatabaseManager::addProduct(int categoryId, const QString& name, double price, const QString& imagePath)
+{
+    QSqlQuery query(m_db);  
+    // Đã bổ sung biến :img để lưu đường dẫn hình ảnh
+    query.prepare("INSERT INTO Products (category_id, product_name, price, image_path) VALUES (:cat, :name, :price, :img)");
+    query.bindValue(":cat", categoryId);
+    query.bindValue(":name", name);
+    query.bindValue(":price", price);
+    query.bindValue(":img", imagePath);
+    return query.exec();
+}
+
+bool DatabaseManager::deleteProduct(int productId)
+{
+    QSqlQuery query(m_db);
+    query.prepare("DELETE FROM Products WHERE product_id = :id");
+    query.bindValue(":id", productId);
+    return query.exec();
+}
+
+QVariantList DatabaseManager::getAllOrders()
+{
+    QVariantList list;
+    QSqlQuery query("SELECT order_id, table_number, total_amount, created_at FROM Orders ORDER BY created_at DESC", m_db);
+    while (query.next()) {
+        QVariantMap map;
+        map["orderId"] = query.value("order_id");
+        map["tableNumber"] = query.value("table_number");
+        map["totalAmount"] = query.value("total_amount");
+        map["createdAt"] = query.value("created_at");
+        list.append(map);
+    }
+    return list;
+}
+
+bool DatabaseManager::addCategory(const QString& categoryName)
+{
+    QSqlQuery query(m_db);
+    query.prepare("INSERT INTO Categories (category_name) VALUES (:name)");
+    query.bindValue(":name", categoryName);
     return query.exec();
 }
