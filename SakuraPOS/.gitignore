@@ -1,0 +1,22 @@
+# Visual Studio & C++
+*.obj
+*.exe
+*.pdb
+*.user
+*.aps
+*.vs/
+Debug/
+Release/
+x64/
+x86/
+
+# Qt & Build files
+*.qmake.stash
+*.qmake.cache
+Makefile*
+moc_*.cpp
+qrc_*.cpp
+qmlcache_*.cpp
+
+# SQLite Database (Không nên đẩy database cục bộ lên Git)
+sakurapos.db

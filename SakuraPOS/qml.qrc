@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/qt/qml/sakurapos">
+        <file>main.qml</file>
+    </qresource>
+</RCC>
