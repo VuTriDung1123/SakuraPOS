@@ -11,35 +11,24 @@ ApplicationWindow {
     height: 720
     title: "SakuraPOS"
 
-    property int currentUserId: -1
-    property string currentUserName: ""
-    property string currentUserRole: ""
+    // Đồng bộ phiên đăng nhập từ Backend (Single Source of Truth)
+    readonly property int currentUserId: DBManager.currentUserId
+    readonly property string currentUserName: DBManager.currentUserName
+    readonly property string currentUserRole: DBManager.currentUserRole
 
     // Models dùng chung
     CategoryModel { id: mainCategoryModel }
     ProductModel { id: mainProductModel }
     CartModel { id: mainCartModel }
 
-    StackView {
-        id: stackView
-        anchors.top: dbErrorBanner.visible ? dbErrorBanner.bottom : parent.top
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        
-        initialItem: LoginPage {
-            onLoginSuccess: function(userId, fullName, role) {
-                mainWindow.currentUserId = userId
-                mainWindow.currentUserName = fullName
-                mainWindow.currentUserRole = role
-                
-                // PHÂN QUYỀN ĐÚNG CHUẨN: Admin & Nhân viên
-                if (role === "Admin") {
-                    stackView.push(adminComponent)
-                } else {
-                    stackView.push(posComponent)
-                }
-            }
+    // Đăng xuất an toàn: hủy phiên C++, dọn sạch giỏ hàng, reset bộ lọc & xóa form đăng nhập
+    function performLogout() {
+        DBManager.logout()
+        mainCartModel.clearCart()
+        mainProductModel.loadProducts(-1)
+        stackView.pop(null)
+        if (loginPageItem && loginPageItem.resetForm) {
+            loginPageItem.resetForm()
         }
     }
 
@@ -72,12 +61,37 @@ ApplicationWindow {
         }
     }
 
+    StackView {
+        id: stackView
+        anchors.top: dbErrorBanner.visible ? dbErrorBanner.bottom : parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+
+        initialItem: LoginPage {
+            id: loginPageItem
+            onLoginSuccess: function(userId, fullName, role) {
+                // Tải lại danh mục & thực đơn sạch cho phiên mới
+                mainCategoryModel.loadCategories()
+                mainProductModel.loadProducts(-1)
+                mainCartModel.clearCart()
+
+                // PHÂN QUYỀN ĐÚNG CHUẨN: Admin & Nhân viên (Cashier)
+                if (role === "Admin") {
+                    stackView.push(adminComponent)
+                } else {
+                    stackView.push(posComponent)
+                }
+            }
+        }
+    }
+
     Component {
         id: adminComponent
         AdminPage {
             categoryModel: mainCategoryModel
             productModel: mainProductModel
-            onBackToHome: stackView.pop()
+            onBackToHome: mainWindow.performLogout()
         }
     }
 
@@ -87,7 +101,7 @@ ApplicationWindow {
             categoryModel: mainCategoryModel
             productModel: mainProductModel
             cartModel: mainCartModel
-            onLogout: stackView.pop()
+            onLogout: mainWindow.performLogout()
         }
     }
 }

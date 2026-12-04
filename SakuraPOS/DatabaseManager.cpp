@@ -1,5 +1,9 @@
 #include "DatabaseManager.h"
 #include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QTextStream>
@@ -9,6 +13,44 @@
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+
+namespace {
+constexpr int kPbkdf2Iterations = 100000;
+constexpr int kSaltBytes = 16;
+constexpr int kDerivedKeyBytes = 32;
+constexpr int kMaxFailedLoginAttempts = 5;
+constexpr qint64 kLoginLockDurationMs = 30 * 1000; // 30 giây
+constexpr int kMinPasswordLength = 6;
+
+// RFC 2898 PBKDF2-HMAC-SHA256 thuần QtCore (không cần thêm module QtNetwork)
+QByteArray derivePbkdf2HmacSha256(const QByteArray& password, const QByteArray& salt, int iterations, int dkLen)
+{
+    QByteArray result;
+    result.reserve(dkLen);
+    constexpr int hLen = 32; // SHA-256 digest size
+    const int blockCount = (dkLen + hLen - 1) / hLen;
+
+    for (quint32 blockIdx = 1; blockIdx <= static_cast<quint32>(blockCount); ++blockIdx) {
+        QByteArray saltWithIndex = salt;
+        saltWithIndex.append(static_cast<char>((blockIdx >> 24) & 0xFF));
+        saltWithIndex.append(static_cast<char>((blockIdx >> 16) & 0xFF));
+        saltWithIndex.append(static_cast<char>((blockIdx >> 8) & 0xFF));
+        saltWithIndex.append(static_cast<char>(blockIdx & 0xFF));
+
+        QByteArray u = QMessageAuthenticationCode::hash(saltWithIndex, password, QCryptographicHash::Sha256);
+        QByteArray t = u;
+        for (int iter = 1; iter < iterations; ++iter) {
+            u = QMessageAuthenticationCode::hash(u, password, QCryptographicHash::Sha256);
+            for (int j = 0; j < hLen; ++j) {
+                t[j] = static_cast<char>(static_cast<unsigned char>(t[j]) ^ static_cast<unsigned char>(u[j]));
+            }
+        }
+        result.append(t);
+    }
+
+    return result.left(dkLen);
+}
+}
 
 DatabaseManager::DatabaseManager(QObject* parent)
     : QObject(parent),
@@ -56,6 +98,101 @@ void DatabaseManager::clearLastError()
     }
 }
 
+bool DatabaseManager::constantTimeEquals(const QByteArray& a, const QByteArray& b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    unsigned char diff = 0;
+    for (int i = 0; i < a.size(); ++i) {
+        diff |= static_cast<unsigned char>(a.at(i)) ^ static_cast<unsigned char>(b.at(i));
+    }
+    return diff == 0;
+}
+
+QString DatabaseManager::hashPassword(const QString& password)
+{
+    QByteArray salt(kSaltBytes, Qt::Uninitialized);
+    QRandomGenerator::system()->generate(
+        reinterpret_cast<quint32*>(salt.data()),
+        reinterpret_cast<quint32*>(salt.data() + salt.size()));
+
+    const QByteArray derived = derivePbkdf2HmacSha256(
+        password.toUtf8(),
+        salt,
+        kPbkdf2Iterations,
+        kDerivedKeyBytes);
+
+    return QStringLiteral("pbkdf2_sha256$%1$%2$%3")
+        .arg(kPbkdf2Iterations)
+        .arg(QString::fromLatin1(salt.toHex()), QString::fromLatin1(derived.toHex()));
+}
+
+bool DatabaseManager::verifyPassword(const QString& password, const QString& storedHash, bool* needsUpgrade)
+{
+    if (needsUpgrade != nullptr) {
+        *needsUpgrade = false;
+    }
+
+    if (storedHash.startsWith(QStringLiteral("pbkdf2_sha256$"))) {
+        const QStringList parts = storedHash.split(QLatin1Char('$'));
+        if (parts.size() != 4) {
+            return false;
+        }
+        bool ok = false;
+        const int iterations = parts[1].toInt(&ok);
+        if (!ok || iterations <= 0) {
+            return false;
+        }
+        const QByteArray salt = QByteArray::fromHex(parts[2].toLatin1());
+        const QByteArray expectedHash = QByteArray::fromHex(parts[3].toLatin1());
+        if (salt.isEmpty() || expectedHash.isEmpty()) {
+            return false;
+        }
+
+        const QByteArray derived = derivePbkdf2HmacSha256(
+            password.toUtf8(),
+            salt,
+            iterations,
+            expectedHash.size());
+
+        const bool matched = constantTimeEquals(derived, expectedHash);
+        if (matched && iterations < kPbkdf2Iterations && needsUpgrade != nullptr) {
+            *needsUpgrade = true;
+        }
+        return matched;
+    }
+
+    // Tương thích ngược với các tài khoản cũ băm SHA-256 không salt -> tự động nâng cấp sau khi đăng nhập
+    const QByteArray legacyHashHex = QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex();
+    const bool matched = constantTimeEquals(legacyHashHex, storedHash.toLatin1().toLower());
+    if (matched && needsUpgrade != nullptr) {
+        *needsUpgrade = true;
+    }
+    return matched;
+}
+
+bool DatabaseManager::requireAuthenticated(const QString& action)
+{
+    if (!isLoggedIn()) {
+        setLastError(QStringLiteral("Vui lòng đăng nhập để thực hiện: %1.").arg(action));
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::requireAdmin(const QString& action)
+{
+    if (!requireAuthenticated(action)) {
+        return false;
+    }
+    if (!isAdmin()) {
+        setLastError(QStringLiteral("Từ chối truy cập: Chỉ quản trị viên (Admin) mới có quyền %1.").arg(action));
+        return false;
+    }
+    return true;
+}
+
 bool DatabaseManager::isPlaceholderValue(const QString& value) const
 {
     const QString trimmed = value.trimmed();
@@ -73,7 +210,6 @@ QHash<QString, QString> DatabaseManager::loadEnvConfig() const
 {
     QHash<QString, QString> config;
 
-    // Tìm file .env ở các thư mục ứng dụng, thư mục hiện tại và tối đa 3 cấp thư mục cha
     QStringList candidatePaths;
     auto addCandidate = [&candidatePaths](const QString& path) {
         const QString clean = QDir::cleanPath(path);
@@ -126,7 +262,6 @@ QHash<QString, QString> DatabaseManager::loadEnvConfig() const
             const QString key = line.left(eqIdx).trimmed();
             QString val = line.mid(eqIdx + 1).trimmed();
 
-            // Gỡ dấu nháy bao quanh nếu có
             if (val.size() >= 2 &&
                 ((val.startsWith(QLatin1Char('"')) && val.endsWith(QLatin1Char('"'))) ||
                  (val.startsWith(QLatin1Char('\'')) && val.endsWith(QLatin1Char('\''))))) {
@@ -138,7 +273,6 @@ QHash<QString, QString> DatabaseManager::loadEnvConfig() const
         break;
     }
 
-    // Biến môi trường hệ thống có độ ưu tiên cao hơn file .env
     const QStringList knownKeys = {
         QStringLiteral("DB_MODE"),
         QStringLiteral("SUPABASE_HOST"),
@@ -173,7 +307,6 @@ QString DatabaseManager::resolveSqlitePath(const QHash<QString, QString>& env) c
         return QDir::cleanPath(QDir(baseDir).filePath(customPath));
     }
 
-    // Ưu tiên tái sử dụng file sakurapos.db hiện có nếu đang chạy từ môi trường phát triển
     QStringList searchDirs;
     if (!QCoreApplication::applicationDirPath().isEmpty()) {
         QDir dir(QCoreApplication::applicationDirPath());
@@ -232,7 +365,6 @@ bool DatabaseManager::openPostgresConnection(const QHash<QString, QString>& env)
     m_db.setUserName(user);
     m_db.setPassword(pass);
 
-    // Bắt buộc SSL (mặc định sslmode=require) và giới hạn timeout kết nối để tránh treo UI
     const QString effectiveSsl = sslMode.isEmpty() ? QStringLiteral("require") : sslMode;
     m_db.setConnectOptions(QStringLiteral("sslmode=%1;connect_timeout=5").arg(effectiveSsl));
 
@@ -286,6 +418,8 @@ bool DatabaseManager::initializeDatabase()
         connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
                 this, &DatabaseManager::closeDatabase, Qt::UniqueConnection);
     }
+    logout();
+    m_loginThrottles.clear();
     clearLastError();
     m_isDatabaseReady = false;
 
@@ -300,7 +434,6 @@ bool DatabaseManager::initializeDatabase()
     } else if (mode == QStringLiteral("supabase") || mode == QStringLiteral("postgres") || mode == QStringLiteral("postgresql")) {
         connected = openPostgresConnection(env);
     } else {
-        // Dual-Mode (auto): ưu tiên Supabase nếu cấu hình hợp lệ, tự động fallback về SQLite nếu lỗi/offline
         const bool hasSupabaseConfig =
             !isPlaceholderValue(env.value(QStringLiteral("SUPABASE_HOST"))) &&
             !isPlaceholderValue(env.value(QStringLiteral("SUPABASE_USER"))) &&
@@ -359,7 +492,6 @@ bool DatabaseManager::createTables()
         ? QStringLiteral("DOUBLE PRECISION")
         : QStringLiteral("REAL");
 
-    // 1. Bảng Users
     const QString createUsersTable = QStringLiteral(R"(
         CREATE TABLE IF NOT EXISTS Users (
             user_id %1,
@@ -375,7 +507,6 @@ bool DatabaseManager::createTables()
         return false;
     }
 
-    // 2. Bảng Categories
     const QString createCategoriesTable = QStringLiteral(R"(
         CREATE TABLE IF NOT EXISTS Categories (
             category_id %1,
@@ -388,7 +519,6 @@ bool DatabaseManager::createTables()
         return false;
     }
 
-    // 3. Bảng Products (hỗ trợ soft-delete is_deleted để không làm hỏng khóa ngoại hóa đơn cũ)
     const QString createProductsTable = QStringLiteral(R"(
         CREATE TABLE IF NOT EXISTS Products (
             product_id %1,
@@ -406,7 +536,6 @@ bool DatabaseManager::createTables()
         return false;
     }
 
-    // 4. Bảng Orders
     const QString createOrdersTable = QStringLiteral(R"(
         CREATE TABLE IF NOT EXISTS Orders (
             order_id %1,
@@ -423,7 +552,6 @@ bool DatabaseManager::createTables()
         return false;
     }
 
-    // 5. Bảng OrderDetails (ON DELETE CASCADE theo Orders, ON DELETE SET NULL theo Products + lưu snapshot tên món)
     const QString createOrderDetailsTable = QStringLiteral(R"(
         CREATE TABLE IF NOT EXISTS OrderDetails (
             detail_id %1,
@@ -520,9 +648,8 @@ bool DatabaseManager::createDefaultAdmin()
         return false;
     }
     if (query.next() && query.value(0).toInt() == 0) {
-        const QString defaultPassword = QStringLiteral("admin");
-        const QString passwordHash = QString::fromLatin1(
-            QCryptographicHash::hash(defaultPassword.toUtf8(), QCryptographicHash::Sha256).toHex());
+        // Dùng PBKDF2-HMAC-SHA256 kèm salt ngẫu nhiên, không ghi mật khẩu ra log
+        const QString passwordHash = hashPassword(QStringLiteral("admin"));
 
         query.prepare(QStringLiteral(
             "INSERT INTO Users (username, password_hash, full_name, role) "
@@ -533,7 +660,7 @@ bool DatabaseManager::createDefaultAdmin()
         query.bindValue(QStringLiteral(":role"), QStringLiteral("Admin"));
 
         if (query.exec()) {
-            qDebug() << "[DatabaseManager] Da tao tai khoan Admin mac dinh (username: admin).";
+            qInfo() << "[DatabaseManager] Da khoi tao tai khoan quan tri mac dinh (username: admin). Hay doi mat khau sau lan dang nhap dau tien.";
             return true;
         }
     }
@@ -601,8 +728,11 @@ int DatabaseManager::createOrder(int userId, const QString& tableNumber, double 
         setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
         return -1;
     }
-    if (userId <= 0) {
-        setLastError(QStringLiteral("Mã nhân viên không hợp lệ."));
+    if (!requireAuthenticated(QStringLiteral("tạo hóa đơn"))) {
+        return -1;
+    }
+    if (userId != m_currentUserId) {
+        setLastError(QStringLiteral("Mã nhân viên không khớp với phiên đăng nhập hiện tại."));
         return -1;
     }
     if (std::isnan(totalAmount) || totalAmount < 0.0) {
@@ -622,7 +752,7 @@ int DatabaseManager::createOrder(int userId, const QString& tableNumber, double 
     }
 
     const QString cleanTable = tableNumber.trimmed().isEmpty() ? QStringLiteral("Tại quầy") : tableNumber.trimmed();
-    query.bindValue(QStringLiteral(":userId"), userId);
+    query.bindValue(QStringLiteral(":userId"), m_currentUserId);
     query.bindValue(QStringLiteral(":table"), cleanTable);
     query.bindValue(QStringLiteral(":total"), totalAmount);
 
@@ -651,6 +781,9 @@ bool DatabaseManager::addOrderDetail(int orderId, int productId, int quantity, d
 {
     if (!m_db.isOpen()) {
         setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAuthenticated(QStringLiteral("ghi chi tiết hóa đơn"))) {
         return false;
     }
     if (orderId <= 0 || productId <= 0 || quantity <= 0 || std::isnan(unitPrice) || unitPrice < 0.0) {
@@ -683,8 +816,12 @@ int DatabaseManager::checkoutOrder(int userId, const QString& tableNumber, const
         setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
         return -1;
     }
-    if (userId <= 0) {
-        setLastError(QStringLiteral("Vui lòng đăng nhập trước khi thanh toán."));
+    if (!requireAuthenticated(QStringLiteral("thanh toán hóa đơn"))) {
+        return -1;
+    }
+    // Ngăn giả mạo userId của nhân viên khác
+    if (userId > 0 && userId != m_currentUserId) {
+        setLastError(QStringLiteral("Phiên đăng nhập không khớp với tài khoản thực hiện thanh toán."));
         return -1;
     }
     if (items.isEmpty()) {
@@ -750,7 +887,7 @@ int DatabaseManager::checkoutOrder(int userId, const QString& tableNumber, const
     }
 
     const double finalTotal = std::max(0.0, subtotal * (1.0 - clampedDiscount / 100.0));
-    const int orderId = createOrder(userId, tableNumber, finalTotal);
+    const int orderId = createOrder(m_currentUserId, tableNumber, finalTotal);
     if (orderId <= 0) {
         m_db.rollback();
         return -1;
@@ -780,40 +917,155 @@ QVariantMap DatabaseManager::loginUser(const QString& username, const QString& p
     result[QStringLiteral("success")] = false;
 
     if (!m_db.isOpen()) {
-        result[QStringLiteral("error")] = QStringLiteral("Chưa kết nối được cơ sở dữ liệu.");
+        const QString err = QStringLiteral("Chưa kết nối được cơ sở dữ liệu.");
+        result[QStringLiteral("error")] = err;
+        setLastError(err);
         return result;
     }
 
     const QString trimmedUser = username.trimmed();
     if (trimmedUser.isEmpty() || password.isEmpty()) {
-        result[QStringLiteral("error")] = QStringLiteral("Vui lòng nhập đầy đủ tài khoản và mật khẩu.");
+        result[QStringLiteral("error")] = QStringLiteral("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.");
         return result;
     }
 
-    const QString passwordHash = QString::fromLatin1(
-        QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex());
+    // Kiểm tra chống thử sai mật khẩu liên tiếp (Brute-force protection)
+    const QString throttleKey = trimmedUser.toLower();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    LoginThrottle& throttle = m_loginThrottles[throttleKey];
+    if (throttle.lockedUntilMs > nowMs) {
+        const int remainSec = static_cast<int>((throttle.lockedUntilMs - nowMs + 999) / 1000);
+        result[QStringLiteral("locked")] = true;
+        result[QStringLiteral("remainingSeconds")] = remainSec;
+        result[QStringLiteral("error")] = QStringLiteral("Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau %1 giây.").arg(remainSec);
+        return result;
+    }
 
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
-        "SELECT user_id, full_name, role FROM Users WHERE username = :username AND password_hash = :hash"));
+        "SELECT user_id, password_hash, full_name, role FROM Users WHERE username = :username"));
     query.bindValue(QStringLiteral(":username"), trimmedUser);
-    query.bindValue(QStringLiteral(":hash"), passwordHash);
+
+    bool authenticated = false;
+    bool needsUpgrade = false;
+    int userId = -1;
+    QString fullName;
+    QString role;
 
     if (query.exec() && query.next()) {
-        result[QStringLiteral("success")] = true;
-        result[QStringLiteral("userId")] = query.value(QStringLiteral("user_id")).toInt();
-        result[QStringLiteral("fullName")] = query.value(QStringLiteral("full_name")).toString();
-        result[QStringLiteral("role")] = query.value(QStringLiteral("role")).toString();
-    } else {
-        result[QStringLiteral("error")] = QStringLiteral("Sai tài khoản hoặc mật khẩu!");
+        const QString storedHash = query.value(QStringLiteral("password_hash")).toString();
+        if (verifyPassword(password, storedHash, &needsUpgrade)) {
+            authenticated = true;
+            userId = query.value(QStringLiteral("user_id")).toInt();
+            fullName = query.value(QStringLiteral("full_name")).toString();
+            role = query.value(QStringLiteral("role")).toString();
+        }
     }
+
+    if (!authenticated) {
+        throttle.failedAttempts += 1;
+        if (throttle.failedAttempts >= kMaxFailedLoginAttempts) {
+            throttle.lockedUntilMs = nowMs + kLoginLockDurationMs;
+            throttle.failedAttempts = 0;
+            const int lockSec = static_cast<int>(kLoginLockDurationMs / 1000);
+            result[QStringLiteral("locked")] = true;
+            result[QStringLiteral("remainingSeconds")] = lockSec;
+            result[QStringLiteral("error")] = QStringLiteral("Sai mật khẩu %1 lần liên tiếp. Tài khoản tạm khóa %2 giây.")
+                                                  .arg(kMaxFailedLoginAttempts)
+                                                  .arg(lockSec);
+        } else {
+            const int remainingTries = kMaxFailedLoginAttempts - throttle.failedAttempts;
+            result[QStringLiteral("error")] = QStringLiteral("Sai tài khoản hoặc mật khẩu! (Còn %1 lần thử)").arg(remainingTries);
+        }
+        return result;
+    }
+
+    // Đăng nhập thành công -> reset bộ đếm thử sai
+    m_loginThrottles.remove(throttleKey);
+
+    // Tự động nâng cấp hash SHA-256 cũ lên PBKDF2-HMAC-SHA256 kèm salt ngẫu nhiên
+    if (needsUpgrade) {
+        QSqlQuery upgradeQuery(m_db);
+        upgradeQuery.prepare(QStringLiteral("UPDATE Users SET password_hash = :hash WHERE user_id = :id"));
+        upgradeQuery.bindValue(QStringLiteral(":hash"), hashPassword(password));
+        upgradeQuery.bindValue(QStringLiteral(":id"), userId);
+        upgradeQuery.exec();
+    }
+
+    // Lưu phiên làm việc tập trung ở Backend
+    m_currentUserId = userId;
+    m_currentUserName = fullName;
+    m_currentUserRole = role;
+    emit sessionChanged();
+
+    result[QStringLiteral("success")] = true;
+    result[QStringLiteral("userId")] = userId;
+    result[QStringLiteral("fullName")] = fullName;
+    result[QStringLiteral("role")] = role;
     return result;
+}
+
+void DatabaseManager::logout()
+{
+    if (m_currentUserId != -1 || !m_currentUserName.isEmpty() || !m_currentUserRole.isEmpty()) {
+        m_currentUserId = -1;
+        m_currentUserName.clear();
+        m_currentUserRole.clear();
+        emit sessionChanged();
+    }
+}
+
+bool DatabaseManager::changePassword(const QString& oldPassword, const QString& newPassword)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAuthenticated(QStringLiteral("đổi mật khẩu"))) {
+        return false;
+    }
+    if (newPassword.size() < kMinPasswordLength) {
+        setLastError(QStringLiteral("Mật khẩu mới phải có ít nhất %1 ký tự.").arg(kMinPasswordLength));
+        return false;
+    }
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("SELECT password_hash FROM Users WHERE user_id = :id"));
+    query.bindValue(QStringLiteral(":id"), m_currentUserId);
+    if (!query.exec() || !query.next()) {
+        setLastError(QStringLiteral("Không tìm thấy tài khoản hiện tại."));
+        return false;
+    }
+
+    const QString storedHash = query.value(QStringLiteral("password_hash")).toString();
+    if (!verifyPassword(oldPassword, storedHash)) {
+        setLastError(QStringLiteral("Mật khẩu hiện tại không chính xác."));
+        return false;
+    }
+
+    QSqlQuery updateQuery(m_db);
+    updateQuery.prepare(QStringLiteral("UPDATE Users SET password_hash = :hash WHERE user_id = :id"));
+    updateQuery.bindValue(QStringLiteral(":hash"), hashPassword(newPassword));
+    updateQuery.bindValue(QStringLiteral(":id"), m_currentUserId);
+    if (!updateQuery.exec()) {
+        setLastError(QStringLiteral("Lỗi cập nhật mật khẩu: %1").arg(updateQuery.lastError().text()));
+        return false;
+    }
+    return true;
 }
 
 bool DatabaseManager::deleteCategory(int categoryId)
 {
     clearLastError();
-    if (!m_db.isOpen() || categoryId <= 0) {
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("xóa danh mục"))) {
+        return false;
+    }
+    if (categoryId <= 0) {
         setLastError(QStringLiteral("Danh mục không hợp lệ."));
         return false;
     }
@@ -825,7 +1077,6 @@ bool DatabaseManager::deleteCategory(int categoryId)
 
     QSqlQuery query(m_db);
 
-    // 1. Bảo toàn tên món trong OrderDetails cho các món từng được bán thuộc danh mục này
     query.prepare(QStringLiteral(
         "UPDATE OrderDetails "
         "SET product_name = (SELECT p.product_name FROM Products p WHERE p.product_id = OrderDetails.product_id) "
@@ -839,7 +1090,6 @@ bool DatabaseManager::deleteCategory(int categoryId)
         return false;
     }
 
-    // 2. Xóa cứng các món trong danh mục chưa từng xuất hiện trong hóa đơn
     query.prepare(QStringLiteral(
         "DELETE FROM Products "
         "WHERE category_id = :id "
@@ -852,7 +1102,6 @@ bool DatabaseManager::deleteCategory(int categoryId)
         return false;
     }
 
-    // 3. Soft-delete (ẩn & tách khỏi danh mục) các món đã nằm trong lịch sử hóa đơn để không vi phạm khóa ngoại
     query.prepare(QStringLiteral(
         "UPDATE Products SET is_deleted = 1, is_available = 0, category_id = NULL "
         "WHERE category_id = :id"));
@@ -864,7 +1113,6 @@ bool DatabaseManager::deleteCategory(int categoryId)
         return false;
     }
 
-    // 4. Xóa danh mục
     query.prepare(QStringLiteral("DELETE FROM Categories WHERE category_id = :id"));
     query.bindValue(QStringLiteral(":id"), categoryId);
     if (!query.exec()) {
@@ -891,6 +1139,9 @@ bool DatabaseManager::addUser(const QString& username, const QString& password, 
         setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
         return false;
     }
+    if (!requireAdmin(QStringLiteral("cấp phát tài khoản nhân viên"))) {
+        return false;
+    }
 
     const QString cleanUser = username.trimmed();
     const QString cleanName = fullName.trimmed();
@@ -899,8 +1150,18 @@ bool DatabaseManager::addUser(const QString& username, const QString& password, 
         return false;
     }
 
-    const QString passwordHash = QString::fromLatin1(
-        QCryptographicHash::hash(password.toUtf8(), QCryptographicHash::Sha256).toHex());
+    static const QRegularExpression kUsernamePattern(QStringLiteral("^[A-Za-z0-9_.-]{3,32}$"));
+    if (!kUsernamePattern.match(cleanUser).hasMatch()) {
+        setLastError(QStringLiteral("Tên đăng nhập phải dài 3-32 ký tự và chỉ gồm chữ cái, số, '_', '.', '-'."));
+        return false;
+    }
+
+    if (password.size() < kMinPasswordLength) {
+        setLastError(QStringLiteral("Mật khẩu phải có ít nhất %1 ký tự.").arg(kMinPasswordLength));
+        return false;
+    }
+
+    const QString passwordHash = hashPassword(password);
 
     QSqlQuery query(m_db);
     query.prepare(QStringLiteral(
@@ -911,8 +1172,7 @@ bool DatabaseManager::addUser(const QString& username, const QString& password, 
     query.bindValue(QStringLiteral(":fullname"), cleanName);
 
     if (!query.exec()) {
-        setLastError(QStringLiteral("Không thể tạo tài khoản (tên đăng nhập có thể đã tồn tại): %1")
-                         .arg(query.lastError().text()));
+        setLastError(QStringLiteral("Không thể tạo tài khoản (tên đăng nhập '%1' có thể đã tồn tại).").arg(cleanUser));
         return false;
     }
     return true;
@@ -923,6 +1183,9 @@ bool DatabaseManager::addProduct(int categoryId, const QString& name, double pri
     clearLastError();
     if (!m_db.isOpen()) {
         setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("thêm món ăn"))) {
         return false;
     }
 
@@ -959,7 +1222,14 @@ bool DatabaseManager::addProduct(int categoryId, const QString& name, double pri
 bool DatabaseManager::deleteProduct(int productId)
 {
     clearLastError();
-    if (!m_db.isOpen() || productId <= 0) {
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("xóa món ăn"))) {
+        return false;
+    }
+    if (productId <= 0) {
         setLastError(QStringLiteral("Món ăn không hợp lệ."));
         return false;
     }
@@ -983,7 +1253,6 @@ bool DatabaseManager::deleteProduct(int productId)
     QSqlQuery query(m_db);
 
     if (usedCount > 0) {
-        // Món đã từng xuất hiện trong hóa đơn -> lưu snapshot tên món và soft-delete để giữ toàn vẹn hóa đơn cũ
         query.prepare(QStringLiteral(
             "UPDATE OrderDetails "
             "SET product_name = (SELECT product_name FROM Products WHERE product_id = :id) "
@@ -1029,7 +1298,9 @@ bool DatabaseManager::deleteProduct(int productId)
 QVariantList DatabaseManager::getAllOrders()
 {
     QVariantList list;
+    clearLastError();
     if (!m_db.isOpen()) return list;
+    if (!requireAdmin(QStringLiteral("xem lịch sử hóa đơn"))) return list;
 
     QSqlQuery query(m_db);
     if (!query.exec(QStringLiteral(
@@ -1059,6 +1330,9 @@ bool DatabaseManager::addCategory(const QString& categoryName)
     clearLastError();
     if (!m_db.isOpen()) {
         setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("thêm danh mục"))) {
         return false;
     }
 
