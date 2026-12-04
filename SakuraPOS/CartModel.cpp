@@ -1,5 +1,9 @@
-﻿#include "CartModel.h"
+#include "CartModel.h"
 #include "DatabaseManager.h"
+#include <QVariantList>
+#include <QVariantMap>
+#include <QtGlobal>
+#include <cmath>
 
 CartModel::CartModel(QObject* parent)
     : QAbstractListModel(parent), m_totalAmount(0.0)
@@ -46,11 +50,11 @@ double CartModel::totalAmount() const
 
 void CartModel::calculateTotal()
 {
-    double total = 0;
+    double total = 0.0;
     for (const CartItem& item : m_items) {
         total += (item.price * item.quantity);
     }
-    if (m_totalAmount != total) {
+    if (!qFuzzyCompare(m_totalAmount + 1.0, total + 1.0)) {
         m_totalAmount = total;
         emit totalAmountChanged(); // Báo cho QML biết tổng tiền đã đổi
     }
@@ -58,6 +62,9 @@ void CartModel::calculateTotal()
 
 void CartModel::addToCart(int productId, const QString& name, double price)
 {
+    if (productId <= 0 || std::isnan(price) || price < 0.0) {
+        return;
+    }
     // Kiểm tra xem món này đã có trong giỏ chưa
     for (int i = 0; i < m_items.size(); ++i) {
         if (m_items[i].productId == productId) {
@@ -109,16 +116,23 @@ bool CartModel::checkout(int userId, const QString& tableNumber)
 {
     if (m_items.isEmpty()) return false;
 
-    // 1. Tạo hóa đơn tổng
-    int orderId = DatabaseManager::instance().createOrder(userId, tableNumber);
-    if (orderId < 0) return false;
-
-    // 2. Ghi từng món trong giỏ vào chi tiết hóa đơn
+    QVariantList itemsPayload;
+    itemsPayload.reserve(m_items.size());
     for (const CartItem& item : m_items) {
-        DatabaseManager::instance().addOrderDetail(orderId, item.productId, item.quantity, item.price, "");
+        QVariantMap line;
+        line[QStringLiteral("productId")] = item.productId;
+        line[QStringLiteral("quantity")] = item.quantity;
+        line[QStringLiteral("notes")] = QString();
+        itemsPayload.append(line);
     }
 
-    // 3. Xóa giỏ hàng sau khi thanh toán xong
+    // Thực hiện thanh toán nguyên tử (Transaction + đối chiếu giá DB)
+    const int orderId = DatabaseManager::instance().checkoutOrder(userId, tableNumber, itemsPayload);
+    if (orderId <= 0) {
+        return false;
+    }
+
+    // Chỉ xóa giỏ hàng khi giao dịch DB đã commit thành công
     clearCart();
     return true;
 }

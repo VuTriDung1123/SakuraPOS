@@ -1,7 +1,8 @@
-﻿import QtQuick
+import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import SakuraPOS.Models 1.0
+import SakuraPOS.Backend 1.0
 
 ApplicationWindow {
     id: mainWindow
@@ -21,7 +22,10 @@ ApplicationWindow {
 
     StackView {
         id: stackView
-        anchors.fill: parent
+        anchors.top: dbErrorBanner.visible ? dbErrorBanner.bottom : parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         
         initialItem: LoginPage {
             onLoginSuccess: function(userId, fullName, role) {
@@ -35,6 +39,35 @@ ApplicationWindow {
                 } else {
                     stackView.push(posComponent)
                 }
+            }
+        }
+    }
+
+    // Cảnh báo trực quan nếu khởi tạo cơ sở dữ liệu thất bại
+    Rectangle {
+        id: dbErrorBanner
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: visible ? 44 : 0
+        visible: !DBManager.isDatabaseReady
+        color: "#FFF1F0"
+        border.color: "#FFA39E"
+        border.width: 1
+        z: 100
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 16
+            anchors.rightMargin: 16
+            spacing: 10
+            Text {
+                text: "⚠ Lỗi kết nối CSDL: " + (DBManager.lastError !== "" ? DBManager.lastError : "Không thể khởi tạo cơ sở dữ liệu.")
+                color: "#CF1322"
+                font.bold: true
+                font.pixelSize: 13
+                elide: Text.ElideRight
+                Layout.fillWidth: true
             }
         }
     }

@@ -18,5 +18,19 @@ moc_*.cpp
 qrc_*.cpp
 qmlcache_*.cpp
 
-# SQLite Database (Không nên đẩy database cục bộ lên Git)
+# Secrets & Environment
+.env
+*.env.local
+
+# SQLite Database (Không đẩy database cục bộ lên Git)
 sakurapos.db
+sakurapos.db-wal
+sakurapos.db-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Office temporary lock files
+~$*.docx
+~$*.xlsx
+~$*.pptx

@@ -1,4 +1,4 @@
-﻿#include <QGuiApplication>
+#include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include "DatabaseManager.h"
 #include "ProductModel.h"
@@ -11,7 +11,12 @@ int main(int argc, char* argv[])
 {
     QGuiApplication app(argc, argv);
 
-    DatabaseManager::instance().initializeDatabase();
+    const bool dbReady = DatabaseManager::instance().initializeDatabase();
+    if (!dbReady) {
+        qCritical() << "CANH BAO: Khoi tao CSDL that bai:" << DatabaseManager::instance().lastError();
+    } else {
+        qInfo() << "SakuraPOS DB Mode:" << DatabaseManager::instance().databaseMode();
+    }
 
     // 2. Đăng ký cả 2 Model cho QML
     qmlRegisterType<ProductModel>("SakuraPOS.Models", 1, 0, "ProductModel");
