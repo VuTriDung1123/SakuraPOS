@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QUrl>
 #include <QTextStream>
 #include <QCoreApplication>
 #include <QDir>
@@ -96,6 +97,52 @@ void DatabaseManager::clearLastError()
         m_lastError.clear();
         emit lastErrorChanged();
     }
+}
+
+QString DatabaseManager::normalizeImageUrl(const QString& rawPath)
+{
+    const QString trimmed = rawPath.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+
+    // Cho phép đường dẫn tài nguyên Qt (qrc:/ hoặc :/)
+    if (trimmed.startsWith(QStringLiteral("qrc:/"), Qt::CaseInsensitive)) {
+        return trimmed;
+    }
+    if (trimmed.startsWith(QStringLiteral(":/"))) {
+        return QStringLiteral("qrc") + trimmed;
+    }
+
+    // Kiểm tra URL có scheme rõ ràng (không phải ổ đĩa Windows như C:\...)
+    const bool isWindowsDrivePath = trimmed.size() >= 2
+        && trimmed.at(0).isLetter()
+        && trimmed.at(1) == QLatin1Char(':');
+    const bool isUncPath = trimmed.startsWith(QStringLiteral("\\\\")) || trimmed.startsWith(QStringLiteral("//"));
+
+    if (!isWindowsDrivePath && !isUncPath) {
+        const QUrl parsed(trimmed);
+        if (parsed.isValid() && !parsed.scheme().isEmpty()) {
+            const QString scheme = parsed.scheme().toLower();
+            if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https") || scheme == QStringLiteral("file")) {
+                return parsed.toString();
+            }
+            // Từ chối các scheme không an toàn (vd: javascript:, data:, ...)
+            return QString();
+        }
+    }
+
+    // Đường dẫn file cục bộ (tuyệt đối hoặc tương đối)
+    QString localPath = trimmed;
+    if (QFileInfo(localPath).isRelative() && !QCoreApplication::applicationDirPath().isEmpty()) {
+        const QString appRel = QDir(QCoreApplication::applicationDirPath()).filePath(localPath);
+        if (QFileInfo::exists(appRel)) {
+            localPath = appRel;
+        } else {
+            localPath = QFileInfo(localPath).absoluteFilePath();
+        }
+    }
+    return QUrl::fromLocalFile(QDir::cleanPath(localPath)).toString();
 }
 
 bool DatabaseManager::constantTimeEquals(const QByteArray& a, const QByteArray& b)

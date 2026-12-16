@@ -25,6 +25,7 @@ ApplicationWindow {
     function performLogout() {
         DBManager.logout()
         mainCartModel.clearCart()
+        mainProductModel.setSearchQuery("")
         mainProductModel.loadProducts(-1)
         stackView.pop(null)
         if (loginPageItem && loginPageItem.resetForm) {
@@ -73,6 +74,7 @@ ApplicationWindow {
             onLoginSuccess: function(userId, fullName, role) {
                 // Tải lại danh mục & thực đơn sạch cho phiên mới
                 mainCategoryModel.loadCategories()
+                mainProductModel.setSearchQuery("")
                 mainProductModel.loadProducts(-1)
                 mainCartModel.clearCart()
 

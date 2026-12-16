@@ -4,7 +4,6 @@
 CategoryModel::CategoryModel(QObject* parent)
     : QAbstractListModel(parent)
 {
-    // Mặc định gọi hàm tải dữ liệu khi khởi tạo
     loadCategories();
 }
 
@@ -17,7 +16,7 @@ int CategoryModel::rowCount(const QModelIndex& parent) const
 
 QVariant CategoryModel::data(const QModelIndex& index, int role) const
 {
-    if (!index.isValid() || index.row() >= m_categories.count())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_categories.count())
         return QVariant();
 
     const Category& category = m_categories[index.row()];
@@ -37,29 +36,64 @@ QHash<int, QByteArray> CategoryModel::roleNames() const
     return roles;
 }
 
+void CategoryModel::setIncludeAllOption(bool includeAll)
+{
+    if (m_includeAllOption == includeAll) {
+        return;
+    }
+    m_includeAllOption = includeAll;
+    emit includeAllOptionChanged();
+    loadCategories();
+}
+
 void CategoryModel::loadCategories()
 {
     beginResetModel();
-
     m_categories.clear();
 
-    // Gọi hàm từ DatabaseManager đã viết ở Giai đoạn 1
-    QVariantList list = DatabaseManager::instance().getCategories();
-
+    const QVariantList list = DatabaseManager::instance().getCategories();
     for (const QVariant& v : list) {
-        QVariantMap map = v.toMap();
+        const QVariantMap map = v.toMap();
         Category c;
-        c.id = map["category_id"].toInt();
-        c.name = map["category_name"].toString();
-
+        c.id = map[QStringLiteral("category_id")].toInt();
+        c.name = map[QStringLiteral("category_name")].toString();
         m_categories.append(c);
     }
 
-    // Thêm một danh mục ảo "Tất cả" lên đầu danh sách để hiển thị toàn bộ menu
-    Category all;
-    all.id = -1; // -1 tương ứng với logic loadProducts(-1) bên ProductModel
-    all.name = "Tất cả";
-    m_categories.prepend(all);
+    // Chỉ thêm danh mục ảo "Tất cả" (-1) khi bật includeAllOption (POS / bộ lọc)
+    if (m_includeAllOption) {
+        Category all;
+        all.id = -1;
+        all.name = QStringLiteral("Tất cả");
+        m_categories.prepend(all);
+    }
 
     endResetModel();
+    emit countChanged();
+}
+
+int CategoryModel::indexOfCategoryId(int categoryId) const
+{
+    for (int i = 0; i < m_categories.size(); ++i) {
+        if (m_categories[i].id == categoryId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int CategoryModel::categoryIdAt(int index) const
+{
+    if (index < 0 || index >= m_categories.size()) {
+        return -1;
+    }
+    return m_categories[index].id;
+}
+
+QString CategoryModel::categoryNameAt(int index) const
+{
+    if (index < 0 || index >= m_categories.size()) {
+        return QString();
+    }
+    return m_categories[index].name;
 }

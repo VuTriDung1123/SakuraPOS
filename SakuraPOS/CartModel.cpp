@@ -1,12 +1,11 @@
 #include "CartModel.h"
 #include "DatabaseManager.h"
-#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <cmath>
 
 CartModel::CartModel(QObject* parent)
-    : QAbstractListModel(parent), m_totalAmount(0.0)
+    : QAbstractListModel(parent)
 {
 }
 
@@ -18,7 +17,7 @@ int CartModel::rowCount(const QModelIndex& parent) const
 
 QVariant CartModel::data(const QModelIndex& index, int role) const
 {
-    if (!index.isValid() || index.row() >= m_items.count())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_items.count())
         return QVariant();
 
     const CartItem& item = m_items[index.row()];
@@ -28,6 +27,7 @@ QVariant CartModel::data(const QModelIndex& index, int role) const
     case PriceRole: return item.price;
     case QuantityRole: return item.quantity;
     case ItemTotalRole: return item.price * item.quantity;
+    case NotesRole: return item.notes;
     default: return QVariant();
     }
 }
@@ -36,85 +36,156 @@ QHash<int, QByteArray> CartModel::roleNames() const
 {
     QHash<int, QByteArray> roles;
     roles[ProductIdRole] = "productId";
-    roles[NameRole] = "cartProductName"; // Đặt tên khác để tránh nhầm với ProductModel
+    roles[NameRole] = "cartProductName";
     roles[PriceRole] = "cartPrice";
     roles[QuantityRole] = "quantity";
     roles[ItemTotalRole] = "itemTotal";
+    roles[NotesRole] = "notes";
     return roles;
 }
 
-double CartModel::totalAmount() const
+void CartModel::setLastError(const QString& error)
 {
-    return m_totalAmount;
+    if (m_lastError != error) {
+        m_lastError = error;
+        emit lastErrorChanged();
+    }
 }
 
-void CartModel::calculateTotal()
+void CartModel::recalculateStats()
 {
     double total = 0.0;
+    int qtySum = 0;
     for (const CartItem& item : m_items) {
         total += (item.price * item.quantity);
+        qtySum += item.quantity;
     }
+
     if (!qFuzzyCompare(m_totalAmount + 1.0, total + 1.0)) {
         m_totalAmount = total;
-        emit totalAmountChanged(); // Báo cho QML biết tổng tiền đã đổi
+        emit totalAmountChanged();
     }
+
+    m_totalQuantity = qtySum;
+    emit cartStatsChanged();
 }
 
-void CartModel::addToCart(int productId, const QString& name, double price)
+void CartModel::addToCart(int productId, const QString& name, double price, const QString& notes)
 {
     if (productId <= 0 || std::isnan(price) || price < 0.0) {
         return;
     }
-    // Kiểm tra xem món này đã có trong giỏ chưa
-    for (int i = 0; i < m_items.size(); ++i) {
-        if (m_items[i].productId == productId) {
-            // Đã có -> Tăng số lượng
-            m_items[i].quantity += 1;
 
-            // Báo cho UI biết dòng này vừa thay đổi dữ liệu
+    const QString cleanNotes = notes.trimmed();
+
+    // Gộp dòng nếu trùng cả mã món lẫn ghi chú (khác ghi chú thì tách thành dòng riêng)
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (m_items[i].productId == productId
+            && m_items[i].notes.compare(cleanNotes, Qt::CaseInsensitive) == 0) {
+            m_items[i].quantity += 1;
             emit dataChanged(index(i), index(i), { QuantityRole, ItemTotalRole });
-            calculateTotal();
+            recalculateStats();
             return;
         }
     }
 
-    // Chưa có -> Thêm món mới vào cuối danh sách
     beginInsertRows(QModelIndex(), m_items.size(), m_items.size());
-    m_items.append({ productId, name, price, 1 });
+    m_items.append({ productId, name.trimmed(), price, 1, cleanNotes });
     endInsertRows();
 
-    calculateTotal();
+    recalculateStats();
 }
 
 void CartModel::updateQuantity(int indexRow, int change)
 {
-    if (indexRow < 0 || indexRow >= m_items.size()) return;
+    if (indexRow < 0 || indexRow >= m_items.size() || change == 0) return;
 
     m_items[indexRow].quantity += change;
 
     if (m_items[indexRow].quantity <= 0) {
-        // Xóa món nếu số lượng về 0
         beginRemoveRows(QModelIndex(), indexRow, indexRow);
         m_items.removeAt(indexRow);
         endRemoveRows();
-    }
-    else {
+    } else {
         emit dataChanged(index(indexRow), index(indexRow), { QuantityRole, ItemTotalRole });
     }
-    calculateTotal();
+    recalculateStats();
+}
+
+void CartModel::updateNotes(int indexRow, const QString& notes)
+{
+    if (indexRow < 0 || indexRow >= m_items.size()) return;
+
+    const QString cleanNotes = notes.trimmed();
+    if (m_items[indexRow].notes == cleanNotes) return;
+
+    // Nếu đã có 1 dòng khác cùng món & cùng ghi chú mới -> gộp số lượng lại gọn gàng
+    const int prodId = m_items[indexRow].productId;
+    for (int i = 0; i < m_items.size(); ++i) {
+        if (i != indexRow
+            && m_items[i].productId == prodId
+            && m_items[i].notes.compare(cleanNotes, Qt::CaseInsensitive) == 0) {
+            m_items[i].quantity += m_items[indexRow].quantity;
+            emit dataChanged(index(i), index(i), { QuantityRole, ItemTotalRole });
+
+            beginRemoveRows(QModelIndex(), indexRow, indexRow);
+            m_items.removeAt(indexRow);
+            endRemoveRows();
+
+            recalculateStats();
+            return;
+        }
+    }
+
+    m_items[indexRow].notes = cleanNotes;
+    emit dataChanged(index(indexRow), index(indexRow), { NotesRole });
+}
+
+void CartModel::removeItem(int indexRow)
+{
+    if (indexRow < 0 || indexRow >= m_items.size()) return;
+
+    beginRemoveRows(QModelIndex(), indexRow, indexRow);
+    m_items.removeAt(indexRow);
+    endRemoveRows();
+    recalculateStats();
 }
 
 void CartModel::clearCart()
 {
+    if (m_items.isEmpty() && m_totalQuantity == 0 && qFuzzyIsNull(m_totalAmount)) {
+        return;
+    }
     beginResetModel();
     m_items.clear();
     endResetModel();
-    calculateTotal();
+    recalculateStats();
 }
 
-bool CartModel::checkout(int userId, const QString& tableNumber)
+QVariantList CartModel::snapshotItems() const
 {
-    if (m_items.isEmpty()) return false;
+    QVariantList result;
+    result.reserve(m_items.size());
+    for (const CartItem& item : m_items) {
+        QVariantMap map;
+        map[QStringLiteral("productId")] = item.productId;
+        map[QStringLiteral("name")] = item.name;
+        map[QStringLiteral("price")] = item.price;
+        map[QStringLiteral("quantity")] = item.quantity;
+        map[QStringLiteral("itemTotal")] = item.price * item.quantity;
+        map[QStringLiteral("notes")] = item.notes;
+        result.append(map);
+    }
+    return result;
+}
+
+bool CartModel::checkout(int userId, const QString& tableNumber, double discountPercent)
+{
+    setLastError(QString());
+    if (m_items.isEmpty()) {
+        setLastError(QStringLiteral("Giỏ hàng đang trống."));
+        return false;
+    }
 
     QVariantList itemsPayload;
     itemsPayload.reserve(m_items.size());
@@ -122,17 +193,18 @@ bool CartModel::checkout(int userId, const QString& tableNumber)
         QVariantMap line;
         line[QStringLiteral("productId")] = item.productId;
         line[QStringLiteral("quantity")] = item.quantity;
-        line[QStringLiteral("notes")] = QString();
+        line[QStringLiteral("notes")] = item.notes;
         itemsPayload.append(line);
     }
 
-    // Thực hiện thanh toán nguyên tử (Transaction + đối chiếu giá DB)
-    const int orderId = DatabaseManager::instance().checkoutOrder(userId, tableNumber, itemsPayload);
+    const int orderId = DatabaseManager::instance().checkoutOrder(userId, tableNumber, itemsPayload, discountPercent);
     if (orderId <= 0) {
+        setLastError(DatabaseManager::instance().lastError());
         return false;
     }
 
-    // Chỉ xóa giỏ hàng khi giao dịch DB đã commit thành công
+    m_lastOrderId = orderId;
     clearCart();
+    emit checkoutFinished(orderId);
     return true;
 }

@@ -42,6 +42,8 @@ public:
     QString lastError() const { return m_lastError; }
     bool isPostgres() const { return m_isPostgres; }
     Q_INVOKABLE QString getLastError() const { return m_lastError; }
+    Q_INVOKABLE QString toImageUrl(const QString& rawPath) const { return normalizeImageUrl(rawPath); }
+    static QString normalizeImageUrl(const QString& rawPath);
 
     // Trạng thái phiên làm việc
     int currentUserId() const { return m_currentUserId; }

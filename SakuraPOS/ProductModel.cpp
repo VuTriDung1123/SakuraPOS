@@ -1,14 +1,12 @@
 ﻿#include "ProductModel.h"
-#include "DatabaseManager.h" // Gọi DatabaseManager để lấy dữ liệu
+#include "DatabaseManager.h"
 
 ProductModel::ProductModel(QObject* parent)
     : QAbstractListModel(parent)
 {
-    // Mặc định khi khởi tạo model sẽ tải toàn bộ món ăn
     loadProducts(-1);
 }
 
-// QML sẽ gọi hàm này để biết có bao nhiêu món ăn cần vẽ
 int ProductModel::rowCount(const QModelIndex& parent) const
 {
     if (parent.isValid())
@@ -16,10 +14,9 @@ int ProductModel::rowCount(const QModelIndex& parent) const
     return m_products.count();
 }
 
-// QML sẽ gọi hàm này để lấy từng thông tin cụ thể của món ăn
 QVariant ProductModel::data(const QModelIndex& index, int role) const
 {
-    if (!index.isValid() || index.row() >= m_products.count())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_products.count())
         return QVariant();
 
     const Product& product = m_products[index.row()];
@@ -30,11 +27,12 @@ QVariant ProductModel::data(const QModelIndex& index, int role) const
     case NameRole: return product.name;
     case PriceRole: return product.price;
     case ImageRole: return product.imagePath;
+    case ImageUrlRole: return product.imageUrl;
+    case IsAvailableRole: return product.isAvailable;
     default: return QVariant();
     }
 }
 
-// Khai báo tên biến cho QML
 QHash<int, QByteArray> ProductModel::roleNames() const
 {
     QHash<int, QByteArray> roles;
@@ -43,32 +41,69 @@ QHash<int, QByteArray> ProductModel::roleNames() const
     roles[NameRole] = "productName";
     roles[PriceRole] = "price";
     roles[ImageRole] = "imagePath";
+    roles[ImageUrlRole] = "imageUrl";
+    roles[IsAvailableRole] = "isAvailable";
     return roles;
 }
 
-// Hàm tải dữ liệu từ Database
 void ProductModel::loadProducts(int categoryId)
 {
-    // beginResetModel() và endResetModel() là bắt buộc.
-    // Nó báo cho QML biết dữ liệu sắp thay đổi để QML tự động xóa giao diện cũ và vẽ lại.
-    beginResetModel();
+    const bool catChanged = (m_currentCategoryId != categoryId);
+    m_currentCategoryId = categoryId;
 
-    m_products.clear();
-
-    // Lấy dữ liệu từ file DatabaseManager.cpp
-    QVariantList list = DatabaseManager::instance().getProducts(categoryId);
+    m_allLoadedProducts.clear();
+    const QVariantList list = DatabaseManager::instance().getProducts(categoryId);
 
     for (const QVariant& v : list) {
-        QVariantMap map = v.toMap();
+        const QVariantMap map = v.toMap();
         Product p;
-        p.id = map["product_id"].toInt();
-        p.categoryId = map["category_id"].toInt();
-        p.name = map["product_name"].toString();
-        p.price = map["price"].toDouble();
-        p.imagePath = map["image_path"].toString();
+        p.id = map[QStringLiteral("product_id")].toInt();
+        p.categoryId = map[QStringLiteral("category_id")].toInt();
+        p.name = map[QStringLiteral("product_name")].toString();
+        p.price = map[QStringLiteral("price")].toDouble();
+        p.imagePath = map[QStringLiteral("image_path")].toString();
+        p.imageUrl = DatabaseManager::normalizeImageUrl(p.imagePath);
+        p.isAvailable = map[QStringLiteral("is_available")].toInt() != 0;
+        m_allLoadedProducts.append(p);
+    }
 
-        m_products.append(p);
+    applyFilter();
+    if (catChanged) {
+        emit filterChanged();
+    }
+}
+
+void ProductModel::setSearchQuery(const QString& query)
+{
+    const QString cleaned = query.trimmed();
+    if (m_searchQuery == cleaned) {
+        return;
+    }
+    m_searchQuery = cleaned;
+    applyFilter();
+    emit filterChanged();
+}
+
+void ProductModel::refresh()
+{
+    loadProducts(m_currentCategoryId);
+}
+
+void ProductModel::applyFilter()
+{
+    beginResetModel();
+    m_products.clear();
+
+    if (m_searchQuery.isEmpty()) {
+        m_products = m_allLoadedProducts;
+    } else {
+        for (const Product& p : m_allLoadedProducts) {
+            if (p.name.contains(m_searchQuery, Qt::CaseInsensitive)) {
+                m_products.append(p);
+            }
+        }
     }
 
     endResetModel();
+    emit countChanged();
 }

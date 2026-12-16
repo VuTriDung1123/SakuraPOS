@@ -14,6 +14,8 @@ struct Category {
 class CategoryModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(bool includeAllOption READ includeAllOption WRITE setIncludeAllOption NOTIFY includeAllOptionChanged)
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
 
 public:
     enum CategoryRoles {
@@ -27,11 +29,23 @@ public:
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    // Hàm load lại dữ liệu nếu sau này Admin thêm bớt danh mục
+    bool includeAllOption() const { return m_includeAllOption; }
+    void setIncludeAllOption(bool includeAll);
+    int count() const { return m_categories.count(); }
+
+    // Tải lại danh mục từ CSDL
     Q_INVOKABLE void loadCategories();
+    Q_INVOKABLE int indexOfCategoryId(int categoryId) const;
+    Q_INVOKABLE int categoryIdAt(int index) const;
+    Q_INVOKABLE QString categoryNameAt(int index) const;
+
+signals:
+    void includeAllOptionChanged();
+    void countChanged();
 
 private:
     QList<Category> m_categories;
+    bool m_includeAllOption = true;
 };
 
 #endif // CATEGORYMODEL_H

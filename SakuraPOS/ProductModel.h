@@ -12,34 +12,53 @@ struct Product {
     QString name;
     double price;
     QString imagePath;
+    QString imageUrl;
+    bool isAvailable;
 };
 
 class ProductModel : public QAbstractListModel
 {
     Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(int currentCategoryId READ currentCategoryId NOTIFY filterChanged)
+    Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY filterChanged)
 
 public:
-    // Định nghĩa các "từ khóa" để QML có thể đọc được dữ liệu
     enum ProductRoles {
         IdRole = Qt::UserRole + 1,
         CategoryIdRole,
         NameRole,
         PriceRole,
-        ImageRole
+        ImageRole,
+        ImageUrlRole,
+        IsAvailableRole
     };
 
     explicit ProductModel(QObject* parent = nullptr);
 
-    // 3 Hàm bắt buộc phải ghi đè (override) của QAbstractListModel
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    // Hàm Q_INVOKABLE cho phép QML gọi trực tiếp hàm này bằng JavaScript
+    int count() const { return m_products.count(); }
+    int currentCategoryId() const { return m_currentCategoryId; }
+    QString searchQuery() const { return m_searchQuery; }
+
     Q_INVOKABLE void loadProducts(int categoryId = -1);
+    Q_INVOKABLE void setSearchQuery(const QString& query);
+    Q_INVOKABLE void refresh();
+
+signals:
+    void countChanged();
+    void filterChanged();
 
 private:
-    QList<Product> m_products; // Danh sách chứa dữ liệu thật
+    void applyFilter();
+
+    QList<Product> m_allLoadedProducts; // Dữ liệu gốc của danh mục hiện tại
+    QList<Product> m_products;          // Dữ liệu sau khi áp dụng bộ lọc tìm kiếm
+    int m_currentCategoryId = -1;
+    QString m_searchQuery;
 };
 
 #endif // PRODUCTMODEL_H
