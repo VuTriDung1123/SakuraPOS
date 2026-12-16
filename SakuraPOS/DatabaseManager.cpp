@@ -1384,34 +1384,297 @@ bool DatabaseManager::deleteProduct(int productId)
     return true;
 }
 
+QString DatabaseManager::buildPeriodWhereClause(const QString& period, const QString& columnExpr) const
+{
+    const QString p = period.trimmed().toLower();
+    if (p == QStringLiteral("today")) {
+        return m_isPostgres
+            ? QStringLiteral("%1 >= CURRENT_DATE").arg(columnExpr)
+            : QStringLiteral("date(%1, 'localtime') = date('now', 'localtime')").arg(columnExpr);
+    }
+    if (p == QStringLiteral("week")) {
+        return m_isPostgres
+            ? QStringLiteral("%1 >= (CURRENT_DATE - INTERVAL '6 days')").arg(columnExpr)
+            : QStringLiteral("date(%1, 'localtime') >= date('now', 'localtime', '-6 days')").arg(columnExpr);
+    }
+    if (p == QStringLiteral("month")) {
+        return m_isPostgres
+            ? QStringLiteral("%1 >= date_trunc('month', CURRENT_DATE)").arg(columnExpr)
+            : QStringLiteral("strftime('%Y-%m', %1, 'localtime') = strftime('%Y-%m', 'now', 'localtime')").arg(columnExpr);
+    }
+    return QStringLiteral("1=1");
+}
+
+QString DatabaseManager::escapeCsvField(const QString& value)
+{
+    QString safe = value;
+    // Chống CSV Formula Injection khi mở bằng Excel
+    if (!safe.isEmpty()) {
+        const QChar first = safe.at(0);
+        if (first == QLatin1Char('=') || first == QLatin1Char('+') || first == QLatin1Char('-') || first == QLatin1Char('@')) {
+            safe.prepend(QLatin1Char('\''));
+        }
+    }
+    safe.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QStringLiteral("\"%1\"").arg(safe);
+}
+
 QVariantList DatabaseManager::getAllOrders()
+{
+    return getOrdersByPeriod(QStringLiteral("all"));
+}
+
+QVariantList DatabaseManager::getOrdersByPeriod(const QString& period)
 {
     QVariantList list;
     clearLastError();
     if (!m_db.isOpen()) return list;
     if (!requireAdmin(QStringLiteral("xem lịch sử hóa đơn"))) return list;
 
+    const QString periodWhere = buildPeriodWhereClause(period, QStringLiteral("o.created_at"));
+    const QString sql = QStringLiteral(
+        "SELECT o.order_id, o.user_id, COALESCE(u.full_name, 'Không rõ') AS cashier_name, "
+        "o.table_number, o.total_amount, o.status, o.created_at "
+        "FROM Orders o LEFT JOIN Users u ON o.user_id = u.user_id "
+        "WHERE %1 "
+        "ORDER BY o.created_at DESC, o.order_id DESC").arg(periodWhere);
+
     QSqlQuery query(m_db);
-    if (!query.exec(QStringLiteral(
-            "SELECT o.order_id, o.user_id, COALESCE(u.full_name, 'Không rõ') AS cashier_name, "
-            "o.table_number, o.total_amount, o.status, o.created_at "
-            "FROM Orders o LEFT JOIN Users u ON o.user_id = u.user_id "
-            "ORDER BY o.created_at DESC, o.order_id DESC"))) {
+    if (!query.exec(sql)) {
         setLastError(QStringLiteral("Lỗi tải danh sách hóa đơn: %1").arg(query.lastError().text()));
         return list;
     }
     while (query.next()) {
         QVariantMap map;
-        map[QStringLiteral("orderId")] = query.value(QStringLiteral("order_id"));
-        map[QStringLiteral("userId")] = query.value(QStringLiteral("user_id"));
-        map[QStringLiteral("cashierName")] = query.value(QStringLiteral("cashier_name"));
-        map[QStringLiteral("tableNumber")] = query.value(QStringLiteral("table_number"));
-        map[QStringLiteral("totalAmount")] = query.value(QStringLiteral("total_amount"));
-        map[QStringLiteral("status")] = query.value(QStringLiteral("status"));
-        map[QStringLiteral("createdAt")] = query.value(QStringLiteral("created_at"));
+        map[QStringLiteral("orderId")] = query.value(QStringLiteral("order_id")).toInt();
+        map[QStringLiteral("userId")] = query.value(QStringLiteral("user_id")).toInt();
+        map[QStringLiteral("cashierName")] = query.value(QStringLiteral("cashier_name")).toString();
+        map[QStringLiteral("tableNumber")] = query.value(QStringLiteral("table_number")).toString();
+        map[QStringLiteral("totalAmount")] = query.value(QStringLiteral("total_amount")).toDouble();
+        map[QStringLiteral("status")] = query.value(QStringLiteral("status")).toString();
+        map[QStringLiteral("createdAt")] = query.value(QStringLiteral("created_at")).toString();
         list.append(map);
     }
     return list;
+}
+
+QVariantList DatabaseManager::getOrderDetails(int orderId)
+{
+    QVariantList list;
+    clearLastError();
+    if (!m_db.isOpen() || orderId <= 0) return list;
+    if (!requireAdmin(QStringLiteral("xem chi tiết hóa đơn"))) return list;
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "SELECT d.detail_id, d.product_id, "
+        "COALESCE(NULLIF(d.product_name, ''), p.product_name, 'Món đã xóa') AS display_name, "
+        "d.quantity, d.unit_price, COALESCE(d.notes, '') AS notes "
+        "FROM OrderDetails d "
+        "LEFT JOIN Products p ON d.product_id = p.product_id "
+        "WHERE d.order_id = :orderId "
+        "ORDER BY d.detail_id ASC"));
+    query.bindValue(QStringLiteral(":orderId"), orderId);
+
+    if (!query.exec()) {
+        setLastError(QStringLiteral("Lỗi tải chi tiết hóa đơn: %1").arg(query.lastError().text()));
+        return list;
+    }
+
+    while (query.next()) {
+        const int qty = query.value(QStringLiteral("quantity")).toInt();
+        const double price = query.value(QStringLiteral("unit_price")).toDouble();
+        QVariantMap map;
+        map[QStringLiteral("detailId")] = query.value(QStringLiteral("detail_id")).toInt();
+        map[QStringLiteral("productId")] = query.value(QStringLiteral("product_id")).toInt();
+        map[QStringLiteral("productName")] = query.value(QStringLiteral("display_name")).toString();
+        map[QStringLiteral("quantity")] = qty;
+        map[QStringLiteral("unitPrice")] = price;
+        map[QStringLiteral("lineTotal")] = price * qty;
+        map[QStringLiteral("notes")] = query.value(QStringLiteral("notes")).toString();
+        list.append(map);
+    }
+    return list;
+}
+
+QVariantMap DatabaseManager::getRevenueSummary(const QString& period)
+{
+    QVariantMap summary;
+    summary[QStringLiteral("totalRevenue")] = 0.0;
+    summary[QStringLiteral("paidOrderCount")] = 0;
+    summary[QStringLiteral("cancelledOrderCount")] = 0;
+    summary[QStringLiteral("avgOrderValue")] = 0.0;
+    summary[QStringLiteral("totalItemsSold")] = 0;
+
+    clearLastError();
+    if (!m_db.isOpen()) return summary;
+    if (!requireAdmin(QStringLiteral("xem báo cáo doanh thu"))) return summary;
+
+    const QString periodWhere = buildPeriodWhereClause(period, QStringLiteral("created_at"));
+    QSqlQuery orderStats(m_db);
+    const QString orderSql = QStringLiteral(
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN status = 'Paid' THEN total_amount ELSE 0 END), 0.0) AS rev, "
+        "COALESCE(SUM(CASE WHEN status = 'Paid' THEN 1 ELSE 0 END), 0) AS paid_cnt, "
+        "COALESCE(SUM(CASE WHEN status = 'Cancelled' THEN 1 ELSE 0 END), 0) AS cancel_cnt "
+        "FROM Orders WHERE %1").arg(periodWhere);
+
+    if (!orderStats.exec(orderSql)) {
+        setLastError(QStringLiteral("Lỗi thống kê doanh thu: %1").arg(orderStats.lastError().text()));
+        return summary;
+    }
+
+    double rev = 0.0;
+    int paidCount = 0;
+    int cancelledCount = 0;
+    if (orderStats.next()) {
+        rev = orderStats.value(QStringLiteral("rev")).toDouble();
+        paidCount = orderStats.value(QStringLiteral("paid_cnt")).toInt();
+        cancelledCount = orderStats.value(QStringLiteral("cancel_cnt")).toInt();
+    }
+
+    const QString itemsPeriodWhere = buildPeriodWhereClause(period, QStringLiteral("o.created_at"));
+    QSqlQuery itemStats(m_db);
+    const QString itemSql = QStringLiteral(
+        "SELECT COALESCE(SUM(d.quantity), 0) AS qty_sum "
+        "FROM OrderDetails d INNER JOIN Orders o ON d.order_id = o.order_id "
+        "WHERE o.status = 'Paid' AND %1").arg(itemsPeriodWhere);
+
+    int totalItems = 0;
+    if (itemStats.exec(itemSql) && itemStats.next()) {
+        totalItems = itemStats.value(QStringLiteral("qty_sum")).toInt();
+    }
+
+    summary[QStringLiteral("totalRevenue")] = rev;
+    summary[QStringLiteral("paidOrderCount")] = paidCount;
+    summary[QStringLiteral("cancelledOrderCount")] = cancelledCount;
+    summary[QStringLiteral("avgOrderValue")] = paidCount > 0 ? (rev / paidCount) : 0.0;
+    summary[QStringLiteral("totalItemsSold")] = totalItems;
+    return summary;
+}
+
+QVariantList DatabaseManager::getBestSellers(const QString& period, int limit)
+{
+    QVariantList list;
+    clearLastError();
+    if (!m_db.isOpen()) return list;
+    if (!requireAdmin(QStringLiteral("xem thống kê món bán chạy"))) return list;
+
+    const int safeLimit = std::clamp(limit, 1, 100);
+    const QString periodWhere = buildPeriodWhereClause(period, QStringLiteral("o.created_at"));
+    const QString sql = QStringLiteral(
+        "SELECT COALESCE(NULLIF(d.product_name, ''), p.product_name, 'Món đã xóa') AS item_name, "
+        "SUM(d.quantity) AS total_qty, "
+        "SUM(d.quantity * d.unit_price) AS total_rev "
+        "FROM OrderDetails d "
+        "INNER JOIN Orders o ON d.order_id = o.order_id "
+        "LEFT JOIN Products p ON d.product_id = p.product_id "
+        "WHERE o.status = 'Paid' AND %1 "
+        "GROUP BY COALESCE(NULLIF(d.product_name, ''), p.product_name, 'Món đã xóa') "
+        "ORDER BY total_qty DESC, total_rev DESC "
+        "LIMIT :lim").arg(periodWhere);
+
+    QSqlQuery query(m_db);
+    query.prepare(sql);
+    query.bindValue(QStringLiteral(":lim"), safeLimit);
+
+    if (!query.exec()) {
+        setLastError(QStringLiteral("Lỗi thống kê món bán chạy: %1").arg(query.lastError().text()));
+        return list;
+    }
+
+    while (query.next()) {
+        QVariantMap map;
+        map[QStringLiteral("productName")] = query.value(QStringLiteral("item_name")).toString();
+        map[QStringLiteral("totalQuantity")] = query.value(QStringLiteral("total_qty")).toInt();
+        map[QStringLiteral("totalRevenue")] = query.value(QStringLiteral("total_rev")).toDouble();
+        list.append(map);
+    }
+    return list;
+}
+
+bool DatabaseManager::cancelOrder(int orderId)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("hủy hóa đơn lỗi"))) {
+        return false;
+    }
+    if (orderId <= 0) {
+        setLastError(QStringLiteral("Mã hóa đơn không hợp lệ."));
+        return false;
+    }
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE Orders SET status = 'Cancelled' WHERE order_id = :id AND status != 'Cancelled'"));
+    query.bindValue(QStringLiteral(":id"), orderId);
+    if (!query.exec()) {
+        setLastError(QStringLiteral("Lỗi hủy hóa đơn: %1").arg(query.lastError().text()));
+        return false;
+    }
+    if (query.numRowsAffected() == 0) {
+        setLastError(QStringLiteral("Hóa đơn không tồn tại hoặc đã bị hủy trước đó."));
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::exportRevenueCsv(const QString& filePath, const QString& period)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("xuất báo cáo doanh thu CSV"))) {
+        return false;
+    }
+
+    const QVariantMap summary = getRevenueSummary(period);
+    const QVariantList orders = getOrdersByPeriod(period);
+    const QVariantList bestSellers = getBestSellers(period, 20);
+
+    QStringList lines;
+    lines << QStringLiteral("BAO CAO DOANH THU SAKURAPOS");
+    lines << QStringLiteral("Ky bao cao,%1").arg(escapeCsvField(period));
+    lines << QStringLiteral("Ngay xuat,%1").arg(escapeCsvField(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
+    lines << QStringLiteral("Tong doanh thu (VND),%1").arg(QString::number(summary[QStringLiteral("totalRevenue")].toDouble(), 'f', 0));
+    lines << QStringLiteral("So hoa don da thanh toan,%1").arg(summary[QStringLiteral("paidOrderCount")].toInt());
+    lines << QStringLiteral("So hoa don da huy,%1").arg(summary[QStringLiteral("cancelledOrderCount")].toInt());
+    lines << QStringLiteral("Tong so mon da ban,%1").arg(summary[QStringLiteral("totalItemsSold")].toInt());
+    lines << QString();
+
+    lines << QStringLiteral("LICH SU HOA DON");
+    lines << QStringLiteral("Ma hoa don,Thoi gian,Thu ngan,Ban/Phuc vu,Trang thai,Tong tien (VND)");
+    for (const QVariant& item : orders) {
+        const QVariantMap o = item.toMap();
+        lines << QStringLiteral("%1,%2,%3,%4,%5,%6")
+                     .arg(o[QStringLiteral("orderId")].toInt())
+                     .arg(escapeCsvField(o[QStringLiteral("createdAt")].toString()),
+                          escapeCsvField(o[QStringLiteral("cashierName")].toString()),
+                          escapeCsvField(o[QStringLiteral("tableNumber")].toString()),
+                          escapeCsvField(o[QStringLiteral("status")].toString()),
+                          QString::number(o[QStringLiteral("totalAmount")].toDouble(), 'f', 0));
+    }
+
+    lines << QString();
+    lines << QStringLiteral("TOP MON BAN CHAY (BEST-SELLERS)");
+    lines << QStringLiteral("Hang,Ten mon,So luong ban,Doanh thu (VND)");
+    int rank = 1;
+    for (const QVariant& item : bestSellers) {
+        const QVariantMap b = item.toMap();
+        lines << QStringLiteral("%1,%2,%3,%4")
+                     .arg(rank++)
+                     .arg(escapeCsvField(b[QStringLiteral("productName")].toString()))
+                     .arg(b[QStringLiteral("totalQuantity")].toInt())
+                     .arg(QString::number(b[QStringLiteral("totalRevenue")].toDouble(), 'f', 0));
+    }
+
+    return saveTextFile(filePath, lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n"));
 }
 
 bool DatabaseManager::addCategory(const QString& categoryName)

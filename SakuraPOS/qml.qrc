@@ -4,5 +4,7 @@
         <file>LoginPage.qml</file>
         <file>AdminPage.qml</file>
         <file>PosPage.qml</file>
+        <file>SakuraCard.qml</file>
+        <file>SakuraButton.qml</file>
     </qresource>
 </RCC>

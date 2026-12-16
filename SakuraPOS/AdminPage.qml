@@ -32,8 +32,23 @@ Item {
         includeAllOption: false
     }
 
-    // Dữ liệu danh sách nhân viên hiện có
+    // Dữ liệu danh sách nhân viên & báo cáo thống kê
     property var staffList: []
+    property string reportPeriod: "today"
+    property var revenueSummary: ({
+        "totalRevenue": 0,
+        "paidOrderCount": 0,
+        "cancelledOrderCount": 0,
+        "avgOrderValue": 0,
+        "totalItemsSold": 0
+    })
+    property var orderHistoryList: []
+    property var bestSellersList: []
+    property int maxBestSellerQty: 1
+
+    // Chi tiết hóa đơn đang xem trong Dialog
+    property var selectedOrder: ({})
+    property var selectedOrderDetails: []
 
     // Biến tạm cho các hộp thoại Sửa / Xóa
     property int pendingCategoryId: -1
@@ -89,9 +104,30 @@ Item {
         staffList = DBManager.getAllUsers()
     }
 
+    function refreshReports() {
+        revenueSummary = DBManager.getRevenueSummary(reportPeriod)
+        orderHistoryList = DBManager.getOrdersByPeriod(reportPeriod)
+        bestSellersList = DBManager.getBestSellers(reportPeriod, 10)
+        var maxQ = 1
+        for (var i = 0; i < bestSellersList.length; ++i) {
+            if (bestSellersList[i].totalQuantity > maxQ) {
+                maxQ = bestSellersList[i].totalQuantity
+            }
+        }
+        maxBestSellerQty = maxQ
+    }
+
+    function periodLabel(p) {
+        if (p === "today") return "Hôm nay"
+        if (p === "week") return "7 ngày qua"
+        if (p === "month") return "Tháng này"
+        return "Tất cả"
+    }
+
     Component.onCompleted: {
         adminCategoryModel.loadCategories()
         refreshStaffList()
+        refreshReports()
     }
 
     Timer {
@@ -115,6 +151,22 @@ Item {
         }
     }
 
+    // Hộp thoại xuất báo cáo doanh thu ra CSV (Excel)
+    FileDialog {
+        id: exportCsvDialog
+        title: "Xuất báo cáo doanh thu Excel (.csv)"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "csv"
+        nameFilters: ["Tệp CSV Excel (*.csv)", "Tất cả tệp (*)"]
+        onAccepted: {
+            if (DBManager.exportRevenueCsv(selectedFile.toString(), root.reportPeriod)) {
+                root.showToast("Đã xuất báo cáo doanh thu (.csv) thành công!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Lỗi xuất tệp CSV!", true)
+            }
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
         color: root.bgMain
@@ -125,11 +177,10 @@ Item {
             spacing: 16
 
             // === THANH TIÊU ĐỀ ===
-            Rectangle {
+            SakuraCard {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 68
-                radius: 16
-                color: root.surface
+                radius: 18
 
                 RowLayout {
                     anchors.fill: parent
@@ -214,6 +265,8 @@ Item {
                 onCurrentIndexChanged: {
                     if (currentIndex === 1) {
                         root.refreshStaffList()
+                    } else if (currentIndex === 2) {
+                        root.refreshReports()
                     }
                 }
 
@@ -263,6 +316,31 @@ Item {
                             color: root.primary
                             anchors.bottom: parent.bottom
                             visible: tabStaff.checked
+                        }
+                    }
+                }
+
+                TabButton {
+                    id: tabReports
+                    text: "📊 HÓA ĐƠN & THỐNG KÊ"
+                    font.bold: true
+                    font.pixelSize: 15
+                    contentItem: Text {
+                        text: tabReports.text
+                        font: tabReports.font
+                        color: tabReports.checked ? root.primary : root.textSub
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: "transparent"
+                        Rectangle {
+                            width: parent.width
+                            height: 3
+                            radius: 2
+                            color: root.primary
+                            anchors.bottom: parent.bottom
+                            visible: tabReports.checked
                         }
                     }
                 }
@@ -320,11 +398,10 @@ Item {
                     spacing: 20
 
                     // CỘT TRÁI: QUẢN LÝ DANH MỤC
-                    Rectangle {
+                    SakuraCard {
                         Layout.preferredWidth: 340
                         Layout.fillHeight: true
-                        radius: 16
-                        color: root.surface
+                        radius: 18
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -482,11 +559,10 @@ Item {
                     }
 
                     // CỘT PHẢI: QUẢN LÝ MÓN ĂN
-                    Rectangle {
+                    SakuraCard {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: 16
-                        color: root.surface
+                        radius: 18
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -912,11 +988,10 @@ Item {
                     spacing: 20
 
                     // CỘT TRÁI: TẠO TÀI KHOẢN THU NGÂN
-                    Rectangle {
+                    SakuraCard {
                         Layout.preferredWidth: 420
                         Layout.fillHeight: true
-                        radius: 16
-                        color: root.surface
+                        radius: 18
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -1051,11 +1126,10 @@ Item {
                     }
 
                     // CỘT PHẢI: DANH SÁCH NHÂN SỰ HIỆN CÓ
-                    Rectangle {
+                    SakuraCard {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: 16
-                        color: root.surface
+                        radius: 18
 
                         ColumnLayout {
                             anchors.fill: parent
@@ -1207,6 +1281,388 @@ Item {
                                                 confirmDeleteUserDialog.open()
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ----------------------------------------------------
+                // TAB 3: LỊCH SỬ HÓA ĐƠN, BÁO CÁO DOANH THU & BEST-SELLERS
+                // ----------------------------------------------------
+                ColumnLayout {
+                    spacing: 16
+
+                    // Thanh chọn kỳ báo cáo + Xuất CSV Excel
+                    SakuraCard {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 62
+                        radius: 16
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 16
+                            spacing: 8
+
+                            Text {
+                                text: "Kỳ thống kê:"
+                                font.bold: true
+                                font.pixelSize: 14
+                                color: root.textMain
+                            }
+
+                            Repeater {
+                                model: [
+                                    { key: "today", label: "Hôm nay" },
+                                    { key: "week", label: "7 ngày qua" },
+                                    { key: "month", label: "Tháng này" },
+                                    { key: "all", label: "Tất cả" }
+                                ]
+                                delegate: Button {
+                                    text: modelData.label
+                                    Layout.preferredHeight: 36
+                                    Layout.preferredWidth: 96
+                                    background: Rectangle {
+                                        color: root.reportPeriod === modelData.key ? root.primary : (parent.hovered ? root.primarySoft : root.inputBg)
+                                        radius: 12
+                                    }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.reportPeriod === modelData.key ? "white" : root.textMain
+                                        font.bold: true
+                                        font.pixelSize: 13
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: {
+                                        root.reportPeriod = modelData.key
+                                        root.refreshReports()
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            SakuraButton {
+                                text: "↻ Làm mới"
+                                variant: "soft"
+                                Layout.preferredHeight: 36
+                                Layout.preferredWidth: 100
+                                textSize: 13
+                                onClicked: root.refreshReports()
+                            }
+
+                            SakuraButton {
+                                text: "📥 Xuất Excel (.csv)"
+                                variant: "success"
+                                Layout.preferredHeight: 36
+                                Layout.preferredWidth: 155
+                                textSize: 13
+                                onClicked: exportCsvDialog.open()
+                            }
+                        }
+                    }
+
+                    // 4 Thẻ KPI Doanh thu
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 16
+
+                        SakuraCard {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 96
+                            radius: 16
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 4
+                                Text { text: "💰 Doanh thu (" + root.periodLabel(root.reportPeriod) + ")"; color: root.textSub; font.bold: true; font.pixelSize: 12 }
+                                Text { text: root.formatVnd(root.revenueSummary.totalRevenue); color: root.primary; font.bold: true; font.pixelSize: 22 }
+                            }
+                        }
+
+                        SakuraCard {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 96
+                            radius: 16
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 4
+                                Text { text: "🧾 Hóa đơn đã thanh toán"; color: root.textSub; font.bold: true; font.pixelSize: 12 }
+                                RowLayout {
+                                    spacing: 8
+                                    Text { text: (root.revenueSummary.paidOrderCount || 0) + " đơn"; color: root.textMain; font.bold: true; font.pixelSize: 22 }
+                                    Text {
+                                        visible: (root.revenueSummary.cancelledOrderCount || 0) > 0
+                                        text: "(" + root.revenueSummary.cancelledOrderCount + " hủy)"
+                                        color: root.dangerColor
+                                        font.pixelSize: 12
+                                        font.bold: true
+                                    }
+                                }
+                            }
+                        }
+
+                        SakuraCard {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 96
+                            radius: 16
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 4
+                                Text { text: "🧋 Tổng món bán ra"; color: root.textSub; font.bold: true; font.pixelSize: 12 }
+                                Text { text: (root.revenueSummary.totalItemsSold || 0) + " món"; color: "#1E8449"; font.bold: true; font.pixelSize: 22 }
+                            }
+                        }
+
+                        SakuraCard {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 96
+                            radius: 16
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 16
+                                spacing: 4
+                                Text { text: "📈 Giá trị TB / hóa đơn"; color: root.textSub; font.bold: true; font.pixelSize: 12 }
+                                Text { text: root.formatVnd(root.revenueSummary.avgOrderValue); color: root.textMain; font.bold: true; font.pixelSize: 22 }
+                            }
+                        }
+                    }
+
+                    // Phần chi tiết: Lịch sử Hóa đơn (trái) & Top Món bán chạy (phải)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 16
+
+                        // LỊCH SỬ HÓA ĐƠN
+                        SakuraCard {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 6
+                            Layout.fillHeight: true
+                            radius: 18
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 20
+                                spacing: 12
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text {
+                                        text: "Lịch Sử Hóa Đơn (" + root.orderHistoryList.length + ")"
+                                        font.bold: true
+                                        font.pixelSize: 17
+                                        color: root.textMain
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        text: "Nhấn vào hóa đơn để xem chi tiết"
+                                        font.pixelSize: 12
+                                        color: root.textSub
+                                    }
+                                }
+
+                                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.primarySoft }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+
+                                    ListView {
+                                        anchors.fill: parent
+                                        clip: true
+                                        model: root.orderHistoryList
+                                        spacing: 8
+
+                                        delegate: Rectangle {
+                                            width: ListView.view.width
+                                            height: 64
+                                            radius: 12
+                                            color: orderRowMouse.containsMouse ? root.primarySoft : root.inputBg
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 14
+                                                anchors.rightMargin: 14
+                                                spacing: 12
+
+                                                Rectangle {
+                                                    Layout.preferredWidth: 46
+                                                    Layout.preferredHeight: 36
+                                                    radius: 10
+                                                    color: root.surface
+                                                    Text {
+                                                        anchors.centerIn: parent
+                                                        text: "#" + modelData.orderId
+                                                        font.bold: true
+                                                        font.pixelSize: 13
+                                                        color: root.primary
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 2
+                                                    RowLayout {
+                                                        spacing: 8
+                                                        Text {
+                                                            text: (modelData.tableNumber || "Tại quầy") + " • " + (modelData.cashierName || "Không rõ")
+                                                            font.bold: true
+                                                            font.pixelSize: 14
+                                                            color: root.textMain
+                                                            elide: Text.ElideRight
+                                                        }
+                                                        Rectangle {
+                                                            Layout.preferredHeight: 20
+                                                            Layout.preferredWidth: ordStLbl.implicitWidth + 14
+                                                            radius: 10
+                                                            color: modelData.status === "Paid" ? root.successSoft : root.dangerSoft
+                                                            Text {
+                                                                id: ordStLbl
+                                                                anchors.centerIn: parent
+                                                                text: modelData.status === "Paid" ? "Đã thanh toán" : (modelData.status === "Cancelled" ? "Đã hủy" : modelData.status)
+                                                                color: modelData.status === "Paid" ? "#1E8449" : root.dangerColor
+                                                                font.bold: true
+                                                                font.pixelSize: 11
+                                                            }
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: modelData.createdAt || ""
+                                                        font.pixelSize: 12
+                                                        color: root.textSub
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: root.formatVnd(modelData.totalAmount)
+                                                    font.bold: true
+                                                    font.pixelSize: 15
+                                                    color: modelData.status === "Cancelled" ? root.textSub : root.primary
+                                                    font.strikeout: modelData.status === "Cancelled"
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: orderRowMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    root.selectedOrder = modelData
+                                                    root.selectedOrderDetails = DBManager.getOrderDetails(modelData.orderId)
+                                                    orderDetailDialog.open()
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: root.orderHistoryList.length === 0
+                                        text: "Chưa có hóa đơn nào trong kỳ này."
+                                        color: root.textSub
+                                        font.pixelSize: 14
+                                    }
+                                }
+                            }
+                        }
+
+                        // TOP MÓN BÁN CHẠY (BEST-SELLERS)
+                        SakuraCard {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 4
+                            Layout.fillHeight: true
+                            radius: 18
+
+                            ColumnLayout {
+                                anchors.fill: parent
+                                anchors.margins: 20
+                                spacing: 12
+
+                                Text {
+                                    text: "🏆 Top Món Bán Chạy"
+                                    font.bold: true
+                                    font.pixelSize: 17
+                                    color: root.textMain
+                                }
+
+                                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.primarySoft }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+
+                                    ListView {
+                                        anchors.fill: parent
+                                        clip: true
+                                        model: root.bestSellersList
+                                        spacing: 10
+
+                                        delegate: Rectangle {
+                                            width: ListView.view.width
+                                            height: 62
+                                            radius: 12
+                                            color: root.inputBg
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                anchors.margins: 10
+                                                spacing: 6
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 8
+                                                    Text {
+                                                        text: index === 0 ? "🥇" : (index === 1 ? "🥈" : (index === 2 ? "🥉" : "#" + (index + 1)))
+                                                        font.bold: true
+                                                        font.pixelSize: 15
+                                                        color: root.primary
+                                                    }
+                                                    Text {
+                                                        text: modelData.productName
+                                                        font.bold: true
+                                                        font.pixelSize: 14
+                                                        color: root.textMain
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Text {
+                                                        text: modelData.totalQuantity + " ly • " + root.formatVnd(modelData.totalRevenue)
+                                                        font.bold: true
+                                                        font.pixelSize: 12
+                                                        color: root.primaryHover
+                                                    }
+                                                }
+
+                                                // Thanh tiến độ tỉ lệ bán chạy
+                                                Rectangle {
+                                                    Layout.fillWidth: true
+                                                    Layout.preferredHeight: 6
+                                                    radius: 3
+                                                    color: root.primarySoft
+                                                    Rectangle {
+                                                        width: parent.width * Math.min(1.0, modelData.totalQuantity / Math.max(1, root.maxBestSellerQty))
+                                                        height: parent.height
+                                                        radius: 3
+                                                        color: root.primary
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: root.bestSellersList.length === 0
+                                        text: "Chưa có dữ liệu bán hàng."
+                                        color: root.textSub
+                                        font.pixelSize: 14
                                     }
                                 }
                             }
@@ -1567,6 +2023,131 @@ Item {
                         lblOwnPassError.visible = true
                     }
                 }
+            }
+        }
+    }
+
+    // 8. Chi tiết hóa đơn & Hủy hóa đơn lỗi
+    Dialog {
+        id: orderDetailDialog
+        title: "Chi Tiết Hóa Đơn #" + (root.selectedOrder.orderId || "")
+        modal: true
+        anchors.centerIn: parent
+        width: 480
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 62
+                radius: 12
+                color: root.inputBg
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 2
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "🪑 " + (root.selectedOrder.tableNumber || "Tại quầy"); font.bold: true; color: root.textMain; font.pixelSize: 14; Layout.fillWidth: true }
+                        Text { text: "👤 " + (root.selectedOrder.cashierName || "Không rõ"); color: root.textSub; font.pixelSize: 13 }
+                    }
+                    Text { text: "🕒 " + (root.selectedOrder.createdAt || ""); color: root.textSub; font.pixelSize: 12 }
+                }
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(240, Math.max(80, contentHeight))
+                clip: true
+                model: root.selectedOrderDetails
+                spacing: 8
+
+                delegate: Rectangle {
+                    width: ListView.view.width
+                    height: detailCol.implicitHeight + 14
+                    radius: 10
+                    color: root.inputBg
+
+                    ColumnLayout {
+                        id: detailCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 2
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: modelData.productName + " ×" + modelData.quantity; font.bold: true; font.pixelSize: 13; color: root.textMain; Layout.fillWidth: true; elide: Text.ElideRight }
+                            Text { text: root.formatVnd(modelData.lineTotal); font.bold: true; font.pixelSize: 13; color: root.primary }
+                        }
+                        Text {
+                            visible: modelData.notes && modelData.notes !== ""
+                            text: "📝 " + modelData.notes
+                            font.pixelSize: 11
+                            font.italic: true
+                            color: root.textSub
+                        }
+                    }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.primarySoft }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "Tổng tiền hóa đơn:"; font.bold: true; font.pixelSize: 15; color: root.textMain; Layout.fillWidth: true }
+                Text { text: root.formatVnd(root.selectedOrder.totalAmount); font.bold: true; font.pixelSize: 18; color: root.primary }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                spacing: 10
+
+                SakuraButton {
+                    text: "✕ Hủy hóa đơn lỗi"
+                    variant: "danger"
+                    visible: root.selectedOrder.status !== "Cancelled"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    onClicked: confirmCancelOrderDialog.open()
+                }
+
+                SakuraButton {
+                    text: "Đóng"
+                    variant: "primary"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    onClicked: orderDetailDialog.close()
+                }
+            }
+        }
+    }
+
+    // 9. Xác nhận hủy hóa đơn lỗi
+    Dialog {
+        id: confirmCancelOrderDialog
+        title: "Xác nhận hủy hóa đơn"
+        modal: true
+        anchors.centerIn: parent
+        width: 400
+        standardButtons: Dialog.Yes | Dialog.Cancel
+
+        Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: root.textMain
+            font.pixelSize: 14
+            text: "Bạn có chắc chắn muốn đánh dấu HỦY hóa đơn #" + (root.selectedOrder.orderId || "") + "?\nHóa đơn bị hủy sẽ được loại khỏi báo cáo doanh thu nhưng vẫn lưu vết lịch sử."
+        }
+
+        onAccepted: {
+            if (DBManager.cancelOrder(root.selectedOrder.orderId)) {
+                orderDetailDialog.close()
+                root.refreshReports()
+                root.showToast("Đã hủy hóa đơn #" + root.selectedOrder.orderId + "!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể hủy hóa đơn!", true)
             }
         }
     }

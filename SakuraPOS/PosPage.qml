@@ -155,13 +155,12 @@ Item {
             spacing: 16
 
             // =================================================================
-            // CỘT 1: HỒ SƠ THU NGÂN & DANH MỤC (Card bo góc 16px, không viền xám)
+            // CỘT 1: HỒ SƠ THU NGÂN & DANH MỤC (Card bo góc 18px kèm đổ bóng mềm)
             // =================================================================
-            Rectangle {
+            SakuraCard {
                 Layout.preferredWidth: 230
                 Layout.fillHeight: true
                 radius: 18
-                color: root.surface
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -309,11 +308,10 @@ Item {
                 spacing: 12
 
                 // Thanh công cụ trên cùng
-                Rectangle {
+                SakuraCard {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 62
                     radius: 16
-                    color: root.surface
 
                     RowLayout {
                         anchors.fill: parent
@@ -420,11 +418,10 @@ Item {
                 }
 
                 // Lưới thẻ món ăn
-                Rectangle {
+                SakuraCard {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: 18
-                    color: root.surface
 
                     GridView {
                         id: prodGrid
@@ -613,11 +610,10 @@ Item {
             // =================================================================
             // CỘT 3: GIỎ HÀNG REAL-TIME & THANH TOÁN
             // =================================================================
-            Rectangle {
+            SakuraCard {
                 Layout.preferredWidth: 400
                 Layout.fillHeight: true
                 radius: 18
-                color: root.surface
 
                 ColumnLayout {
                     anchors.fill: parent

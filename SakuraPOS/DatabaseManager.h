@@ -71,6 +71,12 @@ public:
     Q_INVOKABLE bool setProductAvailability(int productId, bool isAvailable);
     Q_INVOKABLE bool deleteProduct(int productId);
     Q_INVOKABLE QVariantList getAllOrders();
+    Q_INVOKABLE QVariantList getOrdersByPeriod(const QString& period = QStringLiteral("all"));
+    Q_INVOKABLE QVariantList getOrderDetails(int orderId);
+    Q_INVOKABLE QVariantMap getRevenueSummary(const QString& period = QStringLiteral("today"));
+    Q_INVOKABLE QVariantList getBestSellers(const QString& period = QStringLiteral("month"), int limit = 10);
+    Q_INVOKABLE bool cancelOrder(int orderId);
+    Q_INVOKABLE bool exportRevenueCsv(const QString& filePath, const QString& period = QStringLiteral("all"));
 
     // --- Phân hệ Nhân viên (Bắt buộc quyền Admin ở Backend) ---
     Q_INVOKABLE bool addUser(const QString& username, const QString& password, const QString& fullName);
@@ -122,6 +128,8 @@ private:
     bool migrateSchema();
     bool sqliteHasColumn(const QString& tableName, const QString& columnName);
     bool createDefaultAdmin();
+    QString buildPeriodWhereClause(const QString& period, const QString& columnExpr) const;
+    static QString escapeCsvField(const QString& value);
 
     QSqlDatabase m_db;
     QString m_connectionName;

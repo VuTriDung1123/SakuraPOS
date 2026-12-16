@@ -69,5 +69,11 @@
     <None Include="PosPage.qml">
       <Filter>Resource Files</Filter>
     </None>
+    <None Include="SakuraCard.qml">
+      <Filter>Resource Files</Filter>
+    </None>
+    <None Include="SakuraButton.qml">
+      <Filter>Resource Files</Filter>
+    </None>
   </ItemGroup>
 </Project>
