@@ -145,6 +145,19 @@ QString DatabaseManager::normalizeImageUrl(const QString& rawPath)
     return QUrl::fromLocalFile(QDir::cleanPath(localPath)).toString();
 }
 
+QString DatabaseManager::urlToLocalPath(const QString& urlStr) const
+{
+    const QString trimmed = urlStr.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    const QUrl url(trimmed);
+    if (url.isLocalFile()) {
+        return QDir::toNativeSeparators(url.toLocalFile());
+    }
+    return trimmed;
+}
+
 bool DatabaseManager::constantTimeEquals(const QByteArray& a, const QByteArray& b)
 {
     if (a.size() != b.size()) {
@@ -1393,9 +1406,275 @@ bool DatabaseManager::addCategory(const QString& categoryName)
     query.prepare(QStringLiteral("INSERT INTO Categories (category_name) VALUES (:name)"));
     query.bindValue(QStringLiteral(":name"), cleanName);
     if (!query.exec()) {
-        setLastError(QStringLiteral("Không thể thêm danh mục (có thể đã tồn tại): %1")
-                         .arg(query.lastError().text()));
+        setLastError(QStringLiteral("Không thể thêm danh mục (tên danh mục có thể đã tồn tại)."));
         return false;
     }
+    return true;
+}
+
+bool DatabaseManager::updateCategory(int categoryId, const QString& newName)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("cập nhật danh mục"))) {
+        return false;
+    }
+    if (categoryId <= 0) {
+        setLastError(QStringLiteral("Danh mục không hợp lệ."));
+        return false;
+    }
+    const QString cleanName = newName.trimmed();
+    if (cleanName.isEmpty()) {
+        setLastError(QStringLiteral("Tên danh mục không được để trống."));
+        return false;
+    }
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral("UPDATE Categories SET category_name = :name WHERE category_id = :id"));
+    query.bindValue(QStringLiteral(":name"), cleanName);
+    query.bindValue(QStringLiteral(":id"), categoryId);
+    if (!query.exec()) {
+        setLastError(QStringLiteral("Không thể đổi tên danh mục (tên có thể đã trùng)."));
+        return false;
+    }
+    if (query.numRowsAffected() == 0) {
+        setLastError(QStringLiteral("Không tìm thấy danh mục cần cập nhật."));
+        return false;
+    }
+    return true;
+}
+
+int DatabaseManager::getProductCountInCategory(int categoryId)
+{
+    if (!m_db.isOpen() || categoryId <= 0) {
+        return 0;
+    }
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "SELECT COUNT(*) FROM Products WHERE category_id = :id AND COALESCE(is_deleted, 0) = 0"));
+    query.bindValue(QStringLiteral(":id"), categoryId);
+    if (query.exec() && query.next()) {
+        return query.value(0).toInt();
+    }
+    return 0;
+}
+
+bool DatabaseManager::updateProduct(int productId, int categoryId, const QString& name, double price, const QString& imagePath, bool isAvailable)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("cập nhật món ăn"))) {
+        return false;
+    }
+    if (productId <= 0) {
+        setLastError(QStringLiteral("Món ăn không hợp lệ."));
+        return false;
+    }
+    if (categoryId <= 0) {
+        setLastError(QStringLiteral("Vui lòng chọn danh mục hợp lệ."));
+        return false;
+    }
+    const QString cleanName = name.trimmed();
+    if (cleanName.isEmpty()) {
+        setLastError(QStringLiteral("Tên món ăn không được để trống."));
+        return false;
+    }
+    if (std::isnan(price) || price <= 0.0) {
+        setLastError(QStringLiteral("Giá bán phải lớn hơn 0."));
+        return false;
+    }
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE Products "
+        "SET category_id = :cat, product_name = :name, price = :price, image_path = :img, is_available = :avail "
+        "WHERE product_id = :id AND COALESCE(is_deleted, 0) = 0"));
+    query.bindValue(QStringLiteral(":cat"), categoryId);
+    query.bindValue(QStringLiteral(":name"), cleanName);
+    query.bindValue(QStringLiteral(":price"), price);
+    query.bindValue(QStringLiteral(":img"), imagePath.trimmed());
+    query.bindValue(QStringLiteral(":avail"), isAvailable ? 1 : 0);
+    query.bindValue(QStringLiteral(":id"), productId);
+
+    if (!query.exec()) {
+        setLastError(QStringLiteral("Lỗi cập nhật món ăn: %1").arg(query.lastError().text()));
+        return false;
+    }
+    if (query.numRowsAffected() == 0) {
+        setLastError(QStringLiteral("Không tìm thấy món ăn cần cập nhật."));
+        return false;
+    }
+    return true;
+}
+
+bool DatabaseManager::setProductAvailability(int productId, bool isAvailable)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("cập nhật trạng thái món ăn"))) {
+        return false;
+    }
+    if (productId <= 0) {
+        setLastError(QStringLiteral("Món ăn không hợp lệ."));
+        return false;
+    }
+
+    QSqlQuery query(m_db);
+    query.prepare(QStringLiteral(
+        "UPDATE Products SET is_available = :avail "
+        "WHERE product_id = :id AND COALESCE(is_deleted, 0) = 0"));
+    query.bindValue(QStringLiteral(":avail"), isAvailable ? 1 : 0);
+    query.bindValue(QStringLiteral(":id"), productId);
+    if (!query.exec()) {
+        setLastError(QStringLiteral("Lỗi cập nhật trạng thái còn hàng: %1").arg(query.lastError().text()));
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+QVariantList DatabaseManager::getAllUsers()
+{
+    QVariantList list;
+    clearLastError();
+    if (!m_db.isOpen()) return list;
+    if (!requireAdmin(QStringLiteral("xem danh sách nhân viên"))) return list;
+
+    QSqlQuery query(m_db);
+    if (!query.exec(QStringLiteral(
+            "SELECT user_id, username, full_name, role, created_at "
+            "FROM Users ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, user_id ASC"))) {
+        setLastError(QStringLiteral("Lỗi tải danh sách nhân viên: %1").arg(query.lastError().text()));
+        return list;
+    }
+
+    while (query.next()) {
+        QVariantMap map;
+        map[QStringLiteral("userId")] = query.value(QStringLiteral("user_id")).toInt();
+        map[QStringLiteral("username")] = query.value(QStringLiteral("username")).toString();
+        map[QStringLiteral("fullName")] = query.value(QStringLiteral("full_name")).toString();
+        map[QStringLiteral("role")] = query.value(QStringLiteral("role")).toString();
+        map[QStringLiteral("createdAt")] = query.value(QStringLiteral("created_at")).toString();
+        list.append(map);
+    }
+    return list;
+}
+
+bool DatabaseManager::deleteUser(int userId)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("xóa tài khoản nhân viên"))) {
+        return false;
+    }
+    if (userId <= 0) {
+        setLastError(QStringLiteral("Tài khoản không hợp lệ."));
+        return false;
+    }
+    if (userId == m_currentUserId) {
+        setLastError(QStringLiteral("Không thể tự xóa tài khoản quản trị đang đăng nhập."));
+        return false;
+    }
+
+    QSqlQuery roleQuery(m_db);
+    roleQuery.prepare(QStringLiteral("SELECT username, role FROM Users WHERE user_id = :id"));
+    roleQuery.bindValue(QStringLiteral(":id"), userId);
+    if (!roleQuery.exec() || !roleQuery.next()) {
+        setLastError(QStringLiteral("Không tìm thấy tài khoản cần xóa."));
+        return false;
+    }
+    if (roleQuery.value(QStringLiteral("role")).toString() == QStringLiteral("Admin")) {
+        setLastError(QStringLiteral("Không được phép xóa tài khoản quản trị viên (Admin)."));
+        return false;
+    }
+
+    const QString username = roleQuery.value(QStringLiteral("username")).toString();
+
+    if (!m_db.transaction()) {
+        setLastError(QStringLiteral("Không thể khởi tạo giao dịch xóa nhân viên: %1").arg(m_db.lastError().text()));
+        return false;
+    }
+
+    // Tách liên kết Orders.user_id -> NULL trước khi xóa để tương thích cả SQLite cũ không có ON DELETE SET NULL
+    QSqlQuery detachOrders(m_db);
+    detachOrders.prepare(QStringLiteral("UPDATE Orders SET user_id = NULL WHERE user_id = :id"));
+    detachOrders.bindValue(QStringLiteral(":id"), userId);
+    if (!detachOrders.exec()) {
+        const QString err = detachOrders.lastError().text();
+        m_db.rollback();
+        setLastError(QStringLiteral("Lỗi cập nhật hóa đơn liên quan nhân viên: %1").arg(err));
+        return false;
+    }
+
+    QSqlQuery delQuery(m_db);
+    delQuery.prepare(QStringLiteral("DELETE FROM Users WHERE user_id = :id"));
+    delQuery.bindValue(QStringLiteral(":id"), userId);
+    if (!delQuery.exec()) {
+        const QString err = delQuery.lastError().text();
+        m_db.rollback();
+        setLastError(QStringLiteral("Lỗi xóa tài khoản nhân viên: %1").arg(err));
+        return false;
+    }
+
+    if (!m_db.commit()) {
+        const QString err = m_db.lastError().text();
+        m_db.rollback();
+        setLastError(QStringLiteral("Lỗi xác nhận xóa nhân viên: %1").arg(err));
+        return false;
+    }
+
+    m_loginThrottles.remove(username.toLower());
+    return true;
+}
+
+bool DatabaseManager::resetUserPassword(int userId, const QString& newPassword)
+{
+    clearLastError();
+    if (!m_db.isOpen()) {
+        setLastError(QStringLiteral("Cơ sở dữ liệu chưa sẵn sàng."));
+        return false;
+    }
+    if (!requireAdmin(QStringLiteral("đặt lại mật khẩu nhân viên"))) {
+        return false;
+    }
+    if (userId <= 0) {
+        setLastError(QStringLiteral("Tài khoản không hợp lệ."));
+        return false;
+    }
+    if (newPassword.size() < kMinPasswordLength) {
+        setLastError(QStringLiteral("Mật khẩu mới phải có ít nhất %1 ký tự.").arg(kMinPasswordLength));
+        return false;
+    }
+
+    QSqlQuery userQuery(m_db);
+    userQuery.prepare(QStringLiteral("SELECT username FROM Users WHERE user_id = :id"));
+    userQuery.bindValue(QStringLiteral(":id"), userId);
+    if (!userQuery.exec() || !userQuery.next()) {
+        setLastError(QStringLiteral("Không tìm thấy tài khoản."));
+        return false;
+    }
+    const QString username = userQuery.value(QStringLiteral("username")).toString();
+
+    QSqlQuery updateQuery(m_db);
+    updateQuery.prepare(QStringLiteral("UPDATE Users SET password_hash = :hash WHERE user_id = :id"));
+    updateQuery.bindValue(QStringLiteral(":hash"), hashPassword(newPassword));
+    updateQuery.bindValue(QStringLiteral(":id"), userId);
+    if (!updateQuery.exec()) {
+        setLastError(QStringLiteral("Lỗi đặt lại mật khẩu: %1").arg(updateQuery.lastError().text()));
+        return false;
+    }
+
+    m_loginThrottles.remove(username.toLower());
     return true;
 }

@@ -1,7 +1,9 @@
-﻿import QtQuick
+import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import SakuraPOS.Backend 1.0
+import SakuraPOS.Models 1.0
 
 Item {
     id: root
@@ -10,133 +12,468 @@ Item {
     property var categoryModel
     property var productModel
 
-    property color bgMain: "#FFF0F5"
-    property color surface: "#FFFFFF"
-    property color primary: "#FF8EAF"
-    property color borderSoft: "#FFE4EC"
-    property color inputBg: "#FFF7FA"
-    property color textMain: "#4A4A4A"
-    property color textSub: "#888888"
+    // Bảng màu Sakura Pastel chuẩn Kawaii
+    readonly property color bgMain: "#FFF0F5"
+    readonly property color surface: "#FFFFFF"
+    readonly property color primary: "#FF8EAF"
+    readonly property color primaryHover: "#F5749B"
+    readonly property color primarySoft: "#FFE4EC"
+    readonly property color inputBg: "#FFF7FA"
+    readonly property color textMain: "#3D3439"
+    readonly property color textSub: "#8A7C84"
+    readonly property color dangerColor: "#FF4D4F"
+    readonly property color dangerSoft: "#FFF1F0"
+    readonly property color successColor: "#2ECC71"
+    readonly property color successSoft: "#F0FFF4"
+
+    // Model danh mục riêng cho Admin (KHÔNG chứa mục ảo "Tất cả" -1)
+    CategoryModel {
+        id: adminCategoryModel
+        includeAllOption: false
+    }
+
+    // Dữ liệu danh sách nhân viên hiện có
+    property var staffList: []
+
+    // Biến tạm cho các hộp thoại Sửa / Xóa
+    property int pendingCategoryId: -1
+    property string pendingCategoryName: ""
+    property int pendingCategoryProductCount: 0
+
+    property int pendingProductId: -1
+    property int pendingProductCatId: -1
+    property string pendingProductName: ""
+    property double pendingProductPrice: 0
+    property string pendingProductImage: ""
+    property bool pendingProductAvailable: true
+
+    property int pendingUserId: -1
+    property string pendingUserName: ""
+    property string pendingUserFullName: ""
+
+    // Đích nhận đường dẫn ảnh từ FileDialog ("add" hoặc "edit")
+    property string imagePickerTarget: "add"
+
+    // Thông báo Toast trực quan
+    property string toastMessage: ""
+    property bool toastIsError: false
+
+    function showToast(message, isError) {
+        toastMessage = message
+        toastIsError = !!isError
+        toastBanner.visible = true
+        toastTimer.restart()
+    }
+
+    function formatVnd(amount) {
+        var rounded = Math.round(Number(amount || 0))
+        return rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".") + " đ"
+    }
+
+    function refreshCategoriesAndProducts() {
+        adminCategoryModel.loadCategories()
+        if (root.categoryModel) {
+            root.categoryModel.loadCategories()
+        }
+        if (root.productModel) {
+            var filterId = cbFilter.currentValue !== undefined ? cbFilter.currentValue : -1
+            if (root.categoryModel && root.categoryModel.indexOfCategoryId(filterId) < 0) {
+                cbFilter.currentIndex = 0
+                filterId = -1
+            }
+            root.productModel.loadProducts(filterId)
+        }
+    }
+
+    function refreshStaffList() {
+        staffList = DBManager.getAllUsers()
+    }
+
+    Component.onCompleted: {
+        adminCategoryModel.loadCategories()
+        refreshStaffList()
+    }
+
+    Timer {
+        id: toastTimer
+        interval: 3500
+        onTriggered: toastBanner.visible = false
+    }
+
+    // Hộp thoại chọn file ảnh từ máy tính
+    FileDialog {
+        id: imageFileDialog
+        title: "Chọn hình ảnh món ăn"
+        nameFilters: ["Tệp hình ảnh (*.png *.jpg *.jpeg *.webp *.bmp)", "Tất cả tệp (*)"]
+        onAccepted: {
+            var localPath = DBManager.urlToLocalPath(selectedFile.toString())
+            if (root.imagePickerTarget === "edit") {
+                txtEditProdImage.text = localPath
+            } else {
+                txtNewImage.text = localPath
+            }
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
-        color: bgMain
+        color: root.bgMain
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 25
-            spacing: 20
+            anchors.margins: 24
+            spacing: 16
 
-            RowLayout {
-                Button {
-                    text: "⬅ Đăng xuất"
-                    font.bold: true
-                    font.pixelSize: 15
-                    Layout.preferredHeight: 40
-                    background: Rectangle { color: surface; radius: 8; border.color: borderSoft; border.width: 1 }
-                    contentItem: Text { text: parent.text; color: primary; font: parent.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    onClicked: root.backToHome()
-                }
-                Item { Layout.fillWidth: true }
-                Text {
-                    text: "QUẢN TRỊ DANH MỤC & THỰC ĐƠN"
-                    font.pixelSize: 26
-                    font.bold: true
-                    color: primary
+            // === THANH TIÊU ĐỀ ===
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 68
+                radius: 16
+                color: root.surface
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 18
+                    anchors.rightMargin: 18
+                    spacing: 12
+
+                    Button {
+                        text: "⬅ Đăng xuất"
+                        font.bold: true
+                        font.pixelSize: 14
+                        Layout.preferredHeight: 40
+                        Layout.preferredWidth: 125
+                        background: Rectangle {
+                            color: parent.hovered ? root.primarySoft : root.inputBg
+                            radius: 12
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: root.primary
+                            font: parent.font
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: root.backToHome()
+                    }
+
+                    RowLayout {
+                        spacing: 8
+                        Text { text: "🌸"; font.pixelSize: 24 }
+                        ColumnLayout {
+                            spacing: 1
+                            Text {
+                                text: "QUẢN TRỊ HỆ THỐNG SAKURAPOS"
+                                font.pixelSize: 20
+                                font.bold: true
+                                color: root.primary
+                            }
+                            Text {
+                                text: "Xin chào, " + DBManager.currentUserName + " • " + DBManager.databaseMode
+                                font.pixelSize: 12
+                                color: root.textSub
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Button {
+                        text: "🔒 Đổi mật khẩu"
+                        font.bold: true
+                        font.pixelSize: 13
+                        Layout.preferredHeight: 38
+                        Layout.preferredWidth: 135
+                        background: Rectangle {
+                            color: parent.hovered ? root.primarySoft : root.inputBg
+                            radius: 12
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: root.textMain
+                            font: parent.font
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: {
+                            txtOldPass.text = ""
+                            txtNewOwnPass.text = ""
+                            txtConfirmOwnPass.text = ""
+                            lblOwnPassError.visible = false
+                            changeOwnPassDialog.open()
+                        }
+                    }
                 }
             }
 
+            // === THANH TAB ===
             TabBar {
                 id: adminTabs
                 Layout.fillWidth: true
                 background: Rectangle { color: "transparent" }
+                onCurrentIndexChanged: {
+                    if (currentIndex === 1) {
+                        root.refreshStaffList()
+                    }
+                }
 
                 TabButton {
                     id: tabMenu
-                    text: "QUẢN LÝ THỰC ĐƠN"
+                    text: "🍰 QUẢN LÝ THỰC ĐƠN"
                     font.bold: true
-                    font.pixelSize: 16
-                    contentItem: Text { text: tabMenu.text; font: tabMenu.font; color: tabMenu.checked ? primary : textSub; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    background: Rectangle { color: "transparent"; Rectangle { width: parent.width; height: 3; color: primary; anchors.bottom: parent.bottom; visible: tabMenu.checked } }
+                    font.pixelSize: 15
+                    contentItem: Text {
+                        text: tabMenu.text
+                        font: tabMenu.font
+                        color: tabMenu.checked ? root.primary : root.textSub
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: "transparent"
+                        Rectangle {
+                            width: parent.width
+                            height: 3
+                            radius: 2
+                            color: root.primary
+                            anchors.bottom: parent.bottom
+                            visible: tabMenu.checked
+                        }
+                    }
                 }
+
                 TabButton {
                     id: tabStaff
-                    text: "QUẢN LÝ NHÂN VIÊN"
+                    text: "👥 QUẢN LÝ NHÂN SỰ"
                     font.bold: true
-                    font.pixelSize: 16
-                    contentItem: Text { text: tabStaff.text; font: tabStaff.font; color: tabStaff.checked ? primary : textSub; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    background: Rectangle { color: "transparent"; Rectangle { width: parent.width; height: 3; color: primary; anchors.bottom: parent.bottom; visible: tabStaff.checked } }
+                    font.pixelSize: 15
+                    contentItem: Text {
+                        text: tabStaff.text
+                        font: tabStaff.font
+                        color: tabStaff.checked ? root.primary : root.textSub
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: "transparent"
+                        Rectangle {
+                            width: parent.width
+                            height: 3
+                            radius: 2
+                            color: root.primary
+                            anchors.bottom: parent.bottom
+                            visible: tabStaff.checked
+                        }
+                    }
                 }
             }
 
+            // === TOAST THÔNG BÁO TRỰC QUAN ===
+            Rectangle {
+                id: toastBanner
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? 42 : 0
+                visible: false
+                radius: 12
+                color: root.toastIsError ? root.dangerSoft : root.successSoft
+                border.color: root.toastIsError ? "#FFCCC7" : "#B7EB8F"
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 12
+                    Text {
+                        text: (root.toastIsError ? "❌ " : "✅ ") + root.toastMessage
+                        color: root.toastIsError ? root.dangerColor : "#1E8449"
+                        font.bold: true
+                        font.pixelSize: 13
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Button {
+                        text: "✕"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        background: Rectangle { color: "transparent" }
+                        contentItem: Text {
+                            text: parent.text
+                            color: root.textSub
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        onClicked: toastBanner.visible = false
+                    }
+                }
+            }
+
+            // === NỘI DUNG CHÍNH ===
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: adminTabs.currentIndex
 
+                // ----------------------------------------------------
+                // TAB 1: QUẢN LÝ DANH MỤC & THỰC ĐƠN
+                // ----------------------------------------------------
                 RowLayout {
-                    spacing: 25
+                    spacing: 20
 
+                    // CỘT TRÁI: QUẢN LÝ DANH MỤC
                     Rectangle {
-                        Layout.preferredWidth: 350
+                        Layout.preferredWidth: 340
                         Layout.fillHeight: true
-                        radius: 12
-                        color: surface
-                        border.color: borderSoft
-                        border.width: 1
+                        radius: 16
+                        color: root.surface
 
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 20
-                            spacing: 15
+                            spacing: 12
 
-                            Text { text: "Thêm Danh Mục Mới"; font.bold: true; font.pixelSize: 18; color: textMain }
+                            Text {
+                                text: "Danh Mục Thực Đơn"
+                                font.bold: true
+                                font.pixelSize: 18
+                                color: root.textMain
+                            }
+
                             TextField {
                                 id: txtNewCat
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 45
-                                placeholderText: "VD: Đồ ăn vặt"
-                                font.pixelSize: 15
-                                leftPadding: 15
-                                background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
+                                Layout.preferredHeight: 44
+                                placeholderText: "VD: Trà sữa, Cà phê, Bánh ngọt..."
+                                font.pixelSize: 14
+                                color: root.textMain
+                                leftPadding: 14
+                                background: Rectangle {
+                                    radius: 12
+                                    color: root.inputBg
+                                    border.color: txtNewCat.activeFocus ? root.primary : root.primarySoft
+                                    border.width: txtNewCat.activeFocus ? 2 : 1
+                                }
+                                onAccepted: btnAddCategory.clicked()
                             }
+
                             Button {
+                                id: btnAddCategory
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 45
-                                text: "LƯU DANH MỤC"
-                                background: Rectangle { color: primary; radius: 8 }
-                                contentItem: Text { text: parent.text; color: "white"; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                Layout.preferredHeight: 44
+                                text: "+ LƯU DANH MỤC"
+                                background: Rectangle {
+                                    color: parent.hovered ? root.primaryHover : root.primary
+                                    radius: 12
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "white"
+                                    font.bold: true
+                                    font.pixelSize: 14
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
                                 onClicked: {
-                                    if (txtNewCat.text.trim() !== "") {
-                                        DBManager.addCategory(txtNewCat.text.trim())
-                                        categoryModel.loadCategories()
+                                    var name = txtNewCat.text.trim()
+                                    if (name === "") {
+                                        root.showToast("Vui lòng nhập tên danh mục!", true)
+                                        return
+                                    }
+                                    if (DBManager.addCategory(name)) {
                                         txtNewCat.text = ""
+                                        root.refreshCategoriesAndProducts()
+                                        root.showToast("Đã thêm danh mục \"" + name + "\"!", false)
+                                    } else {
+                                        root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể thêm danh mục!", true)
                                     }
                                 }
                             }
 
-                            Rectangle { Layout.fillWidth: true; height: 1; color: borderSoft; Layout.margins: 10 }
-                            Text { text: "Danh sách hiện tại:"; font.bold: true; color: textSub; font.pixelSize: 14 }
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.primarySoft }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: "Danh sách (" + adminCategoryModel.count + "):"
+                                    font.bold: true
+                                    color: root.textSub
+                                    font.pixelSize: 13
+                                }
+                            }
 
                             ListView {
+                                id: catListView
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                model: categoryModel
-                                spacing: 10
-                                delegate: RowLayout {
+                                model: adminCategoryModel
+                                spacing: 8
+                                delegate: Rectangle {
                                     width: ListView.view.width
-                                    visible: categoryId !== -1
-                                    Text { text: categoryName; font.pixelSize: 16; font.bold: true; Layout.fillWidth: true; color: textMain }
-                                    Button {
-                                        text: "Xóa"
-                                        Layout.preferredHeight: 30
-                                        background: Rectangle { color: "#FFF0F0"; radius: 6; border.color: "#FF4D4F"; border.width: 1 }
-                                        contentItem: Text { text: parent.text; color: "#FF4D4F"; font.bold: true; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                                        onClicked: {
-                                            DBManager.deleteCategory(categoryId)
-                                            categoryModel.loadCategories()
-                                            productModel.loadProducts(-1)
+                                    height: 48
+                                    radius: 12
+                                    color: root.inputBg
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 8
+                                        spacing: 6
+
+                                        Text {
+                                            text: categoryName
+                                            font.pixelSize: 14
+                                            font.bold: true
+                                            color: root.textMain
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Button {
+                                            text: "Sửa"
+                                            Layout.preferredHeight: 30
+                                            Layout.preferredWidth: 48
+                                            background: Rectangle {
+                                                color: parent.hovered ? root.primarySoft : root.surface
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: root.primary
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            onClicked: {
+                                                root.pendingCategoryId = categoryId
+                                                root.pendingCategoryName = categoryName
+                                                txtEditCatName.text = categoryName
+                                                editCategoryDialog.open()
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "Xóa"
+                                            Layout.preferredHeight: 30
+                                            Layout.preferredWidth: 48
+                                            background: Rectangle {
+                                                color: parent.hovered ? "#FFD6D6" : root.dangerSoft
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: root.dangerColor
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            onClicked: {
+                                                root.pendingCategoryId = categoryId
+                                                root.pendingCategoryName = categoryName
+                                                root.pendingCategoryProductCount = DBManager.getProductCountInCategory(categoryId)
+                                                confirmDeleteCategoryDialog.open()
+                                            }
                                         }
                                     }
                                 }
@@ -144,148 +481,421 @@ Item {
                         }
                     }
 
+                    // CỘT PHẢI: QUẢN LÝ MÓN ĂN
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        radius: 12
-                        color: surface
-                        border.color: borderSoft
-                        border.width: 1
+                        radius: 16
+                        color: root.surface
 
                         ColumnLayout {
                             anchors.fill: parent
-                            anchors.margins: 25
-                            spacing: 15
+                            anchors.margins: 20
+                            spacing: 12
 
-                            Text { text: "Quản Lý Món Ăn"; font.bold: true; font.pixelSize: 22; color: textMain }
+                            Text {
+                                text: "Quản Lý Món Ăn"
+                                font.bold: true
+                                font.pixelSize: 18
+                                color: root.textMain
+                            }
 
+                            // Hàng 1 form thêm món: Danh mục + Tên món + Giá bán (số thực)
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
+
                                 ComboBox {
                                     id: cbCategory
-                                    Layout.preferredWidth: 150
-                                    Layout.preferredHeight: 45
-                                    model: categoryModel
+                                    Layout.preferredWidth: 170
+                                    Layout.preferredHeight: 44
+                                    model: adminCategoryModel
                                     textRole: "categoryName"
                                     valueRole: "categoryId"
+                                    displayText: count > 0 ? currentText : "Chưa có danh mục"
                                     font.pixelSize: 14
-                                    background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
+                                    background: Rectangle {
+                                        radius: 12
+                                        color: root.inputBg
+                                        border.color: root.primarySoft
+                                        border.width: 1
+                                    }
                                 }
+
                                 TextField {
                                     id: txtNewProd
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 45
-                                    placeholderText: "Tên món..."
+                                    Layout.preferredHeight: 44
+                                    placeholderText: "Tên món (VD: Trà sữa trân châu)..."
                                     font.pixelSize: 14
-                                    leftPadding: 15
-                                    background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
+                                    color: root.textMain
+                                    leftPadding: 14
+                                    background: Rectangle {
+                                        radius: 12
+                                        color: root.inputBg
+                                        border.color: txtNewProd.activeFocus ? root.primary : root.primarySoft
+                                        border.width: txtNewProd.activeFocus ? 2 : 1
+                                    }
                                 }
+
                                 TextField {
                                     id: txtNewPrice
-                                    Layout.preferredWidth: 120
-                                    Layout.preferredHeight: 45
-                                    placeholderText: "Giá bán..."
+                                    Layout.preferredWidth: 140
+                                    Layout.preferredHeight: 44
+                                    placeholderText: "Giá bán (VND)..."
                                     font.pixelSize: 14
-                                    leftPadding: 15
-                                    validator: IntValidator {bottom: 0}
-                                    background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
+                                    color: root.textMain
+                                    leftPadding: 14
+                                    validator: DoubleValidator {
+                                        bottom: 0.01
+                                        decimals: 2
+                                        notation: DoubleValidator.StandardNotation
+                                    }
+                                    background: Rectangle {
+                                        radius: 12
+                                        color: root.inputBg
+                                        border.color: txtNewPrice.activeFocus ? root.primary : root.primarySoft
+                                        border.width: txtNewPrice.activeFocus ? 2 : 1
+                                    }
                                 }
                             }
+
+                            // Hàng 2 form thêm món: Ảnh + Chọn file + Preview + Lưu món
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 44
+                                    Layout.preferredHeight: 44
+                                    radius: 10
+                                    color: root.inputBg
+                                    clip: true
+
+                                    Image {
+                                        id: addPreviewImg
+                                        anchors.fill: parent
+                                        source: txtNewImage.text.trim() !== "" ? DBManager.toImageUrl(txtNewImage.text.trim()) : ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        visible: status === Image.Ready
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "🍵"
+                                        font.pixelSize: 20
+                                        visible: addPreviewImg.status !== Image.Ready
+                                    }
+                                }
 
                                 TextField {
                                     id: txtNewImage
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 45
-                                    placeholderText: "Hình ảnh (URL hoặc đường dẫn)... (Không bắt buộc)"
-                                    font.pixelSize: 14
-                                    leftPadding: 15
-                                    background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
+                                    Layout.preferredHeight: 44
+                                    placeholderText: "Đường dẫn ảnh hoặc URL (tùy chọn)..."
+                                    font.pixelSize: 13
+                                    color: root.textMain
+                                    leftPadding: 14
+                                    background: Rectangle {
+                                        radius: 12
+                                        color: root.inputBg
+                                        border.color: txtNewImage.activeFocus ? root.primary : root.primarySoft
+                                        border.width: txtNewImage.activeFocus ? 2 : 1
+                                    }
+                                }
+
+                                Button {
+                                    Layout.preferredWidth: 110
+                                    Layout.preferredHeight: 44
+                                    text: "📁 Chọn ảnh"
+                                    background: Rectangle {
+                                        color: parent.hovered ? root.primarySoft : root.inputBg
+                                        radius: 12
+                                    }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.textMain
+                                        font.bold: true
+                                        font.pixelSize: 13
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: {
+                                        root.imagePickerTarget = "add"
+                                        imageFileDialog.open()
+                                    }
                                 }
 
                                 Button {
                                     Layout.preferredWidth: 120
-                                    Layout.preferredHeight: 45
-                                    text: "LƯU MÓN"
-                                    background: Rectangle { color: primary; radius: 8 }
-                                    contentItem: Text { text: parent.text; color: "white"; font.bold: true; font.pixelSize: 14; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    Layout.preferredHeight: 44
+                                    text: "+ LƯU MÓN"
+                                    background: Rectangle {
+                                        color: parent.hovered ? root.primaryHover : root.primary
+                                        radius: 12
+                                    }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: "white"
+                                        font.bold: true
+                                        font.pixelSize: 14
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
                                     onClicked: {
-                                        var catId = cbCategory.currentValue;
-                                        var priceVal = parseFloat(txtNewPrice.text.trim());
+                                        if (adminCategoryModel.count === 0 || cbCategory.currentValue === undefined || cbCategory.currentValue <= 0) {
+                                            root.showToast("Vui lòng tạo và chọn danh mục hợp lệ trước khi thêm món!", true)
+                                            return
+                                        }
+                                        var prodName = txtNewProd.text.trim()
+                                        if (prodName === "") {
+                                            root.showToast("Vui lòng nhập tên món ăn!", true)
+                                            return
+                                        }
+                                        var priceVal = parseFloat(txtNewPrice.text.trim().replace(",", "."))
+                                        if (isNaN(priceVal) || priceVal <= 0) {
+                                            root.showToast("Giá bán phải là số lớn hơn 0!", true)
+                                            return
+                                        }
 
-                                        if (catId === undefined || catId === -1) return;
-                                        if (txtNewProd.text.trim() === "" || isNaN(priceVal)) return;
-
-                                        var imgPath = txtNewImage.text.trim();
-                                        var success = DBManager.addProduct(catId, txtNewProd.text.trim(), priceVal, imgPath);
-
-                                        if (success) {
-                                            var filterId = cbFilter.currentValue !== undefined ? cbFilter.currentValue : -1;
-                                            productModel.loadProducts(filterId);
-
-                                            txtNewProd.text = "";
-                                            txtNewPrice.text = "";
-                                            txtNewImage.text = "";
+                                        var imgPath = txtNewImage.text.trim()
+                                        if (DBManager.addProduct(cbCategory.currentValue, prodName, priceVal, imgPath)) {
+                                            root.productModel.refresh()
+                                            txtNewProd.text = ""
+                                            txtNewPrice.text = ""
+                                            txtNewImage.text = ""
+                                            root.showToast("Đã thêm món \"" + prodName + "\"!", false)
+                                        } else {
+                                            root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể thêm món ăn!", true)
                                         }
                                     }
                                 }
                             }
 
-                            Rectangle { Layout.fillWidth: true; height: 1; color: borderSoft; Layout.margins: 5 }
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.primarySoft }
 
+                            // Thanh tìm kiếm & lọc danh mục
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text { text: "Danh sách món ăn:"; font.bold: true; color: textSub; font.pixelSize: 15 }
-                                Item { Layout.fillWidth: true }
-                                Text { text: "Lọc:"; color: textSub; font.pixelSize: 15 }
+                                spacing: 10
+
+                                Text {
+                                    text: "Thực đơn (" + (root.productModel ? root.productModel.count : 0) + "):"
+                                    font.bold: true
+                                    color: root.textSub
+                                    font.pixelSize: 14
+                                }
+
+                                TextField {
+                                    id: txtAdminSearch
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 36
+                                    placeholderText: "🔍 Tìm kiếm tên món..."
+                                    font.pixelSize: 13
+                                    color: root.textMain
+                                    leftPadding: 12
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: root.inputBg
+                                        border.color: txtAdminSearch.activeFocus ? root.primary : root.primarySoft
+                                        border.width: 1
+                                    }
+                                    onTextChanged: {
+                                        if (root.productModel) {
+                                            root.productModel.setSearchQuery(text)
+                                        }
+                                    }
+                                }
+
+                                Text { text: "Lọc:"; color: root.textSub; font.pixelSize: 13 }
+
                                 ComboBox {
                                     id: cbFilter
-                                    Layout.preferredWidth: 150
-                                    Layout.preferredHeight: 35
-                                    model: categoryModel
+                                    Layout.preferredWidth: 160
+                                    Layout.preferredHeight: 36
+                                    model: root.categoryModel
                                     textRole: "categoryName"
                                     valueRole: "categoryId"
-                                    font.pixelSize: 14
-                                    background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
-                                    onActivated: productModel.loadProducts(currentValue)
+                                    font.pixelSize: 13
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: root.inputBg
+                                        border.color: root.primarySoft
+                                        border.width: 1
+                                    }
+                                    onActivated: {
+                                        if (root.productModel && currentValue !== undefined) {
+                                            root.productModel.loadProducts(currentValue)
+                                        }
+                                    }
                                 }
                             }
 
+                            // Danh sách món ăn
                             ListView {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                model: productModel
-                                spacing: 10
+                                model: root.productModel
+                                spacing: 8
+
                                 delegate: Rectangle {
                                     width: ListView.view.width
-                                    height: 60
-                                    radius: 8
-                                    color: inputBg
-                                    border.color: borderSoft
-                                    border.width: 1
+                                    height: 68
+                                    radius: 12
+                                    color: isAvailable ? root.inputBg : "#F7F3F5"
+                                    opacity: isAvailable ? 1.0 : 0.78
+
                                     RowLayout {
                                         anchors.fill: parent
-                                        anchors.margins: 10
-                                        Rectangle { width: 40; height: 40; radius: 5; color: surface; Text { anchors.centerIn: parent; text: "🍵"; font.pixelSize: 20 } }
+                                        anchors.leftMargin: 12
+                                        anchors.rightMargin: 12
+                                        spacing: 12
+
+                                        // Ảnh thumbnail món ăn (hỗ trợ ảnh thật + fallback)
+                                        Rectangle {
+                                            Layout.preferredWidth: 48
+                                            Layout.preferredHeight: 48
+                                            radius: 10
+                                            color: root.surface
+                                            clip: true
+
+                                            Image {
+                                                id: rowThumb
+                                                anchors.fill: parent
+                                                source: imageUrl
+                                                fillMode: Image.PreserveAspectCrop
+                                                asynchronous: true
+                                                visible: status === Image.Ready
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "🍵"
+                                                font.pixelSize: 22
+                                                visible: rowThumb.status !== Image.Ready
+                                            }
+                                        }
+
                                         ColumnLayout {
                                             Layout.fillWidth: true
-                                            spacing: 2
-                                            Text { text: productName; font.pixelSize: 16; font.bold: true; color: textMain }
-                                            Text { text: price.toLocaleString() + " VND"; color: primary; font.pixelSize: 14 }
+                                            spacing: 3
+
+                                            RowLayout {
+                                                spacing: 8
+                                                Text {
+                                                    text: productName
+                                                    font.pixelSize: 15
+                                                    font.bold: true
+                                                    color: root.textMain
+                                                    elide: Text.ElideRight
+                                                    Layout.maximumWidth: 320
+                                                }
+                                                Rectangle {
+                                                    Layout.preferredHeight: 20
+                                                    Layout.preferredWidth: statusLbl.implicitWidth + 14
+                                                    radius: 10
+                                                    color: isAvailable ? root.successSoft : root.dangerSoft
+                                                    Text {
+                                                        id: statusLbl
+                                                        anchors.centerIn: parent
+                                                        text: isAvailable ? "Còn hàng" : "Hết hàng"
+                                                        font.pixelSize: 11
+                                                        font.bold: true
+                                                        color: isAvailable ? "#1E8449" : root.dangerColor
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: root.formatVnd(price)
+                                                color: root.primary
+                                                font.bold: true
+                                                font.pixelSize: 14
+                                            }
                                         }
+
+                                        // Nút bật/tắt nhanh Còn hàng / Hết hàng
+                                        Button {
+                                            text: isAvailable ? "Tạm hết" : "Mở bán"
+                                            Layout.preferredHeight: 34
+                                            Layout.preferredWidth: 74
+                                            background: Rectangle {
+                                                color: isAvailable ? "#FFF7E6" : root.successSoft
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: isAvailable ? "#D46B08" : "#1E8449"
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            onClicked: {
+                                                var nextAvail = !isAvailable
+                                                if (DBManager.setProductAvailability(productId, nextAvail)) {
+                                                    root.productModel.refresh()
+                                                    root.showToast(nextAvail ? "Đã mở bán \"" + productName + "\"." : "Đã đánh dấu hết hàng \"" + productName + "\".", false)
+                                                } else {
+                                                    root.showToast(DBManager.lastError, true)
+                                                }
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "Sửa"
+                                            Layout.preferredHeight: 34
+                                            Layout.preferredWidth: 54
+                                            background: Rectangle {
+                                                color: parent.hovered ? root.primarySoft : root.surface
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: root.primary
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            onClicked: {
+                                                root.pendingProductId = productId
+                                                root.pendingProductCatId = categoryId
+                                                root.pendingProductName = productName
+                                                root.pendingProductPrice = price
+                                                root.pendingProductImage = imagePath
+                                                root.pendingProductAvailable = isAvailable
+
+                                                var catIdx = adminCategoryModel.indexOfCategoryId(categoryId)
+                                                cbEditProdCategory.currentIndex = catIdx >= 0 ? catIdx : 0
+                                                txtEditProdName.text = productName
+                                                txtEditProdPrice.text = price.toString()
+                                                txtEditProdImage.text = imagePath
+                                                chkEditProdAvail.checked = isAvailable
+                                                editProductDialog.open()
+                                            }
+                                        }
+
                                         Button {
                                             text: "Xóa"
-                                            Layout.preferredHeight: 35
-                                            background: Rectangle { color: "#FFF0F0"; radius: 6; border.color: "#FF4D4F"; border.width: 1 }
-                                            contentItem: Text { text: parent.text; color: "#FF4D4F"; font.bold: true; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                            Layout.preferredHeight: 34
+                                            Layout.preferredWidth: 54
+                                            background: Rectangle {
+                                                color: parent.hovered ? "#FFD6D6" : root.dangerSoft
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: root.dangerColor
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
                                             onClicked: {
-                                                DBManager.deleteProduct(productId)
-                                                var filterId = cbFilter.currentValue !== undefined ? cbFilter.currentValue : -1
-                                                productModel.loadProducts(filterId)
+                                                root.pendingProductId = productId
+                                                root.pendingProductName = productName
+                                                confirmDeleteProductDialog.open()
                                             }
                                         }
                                     }
@@ -295,105 +905,666 @@ Item {
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    radius: 12
-                    color: surface
-                    border.color: borderSoft
-                    border.width: 1
+                // ----------------------------------------------------
+                // TAB 2: QUẢN LÝ NHÂN SỰ
+                // ----------------------------------------------------
+                RowLayout {
+                    spacing: 20
 
-                    ColumnLayout {
-                        anchors.centerIn: parent
-                        width: 400
-                        spacing: 20
+                    // CỘT TRÁI: TẠO TÀI KHOẢN THU NGÂN
+                    Rectangle {
+                        Layout.preferredWidth: 420
+                        Layout.fillHeight: true
+                        radius: 16
+                        color: root.surface
 
-                        Text {
-                            text: "Tạo Tài Khoản Nhân Viên 🌸"
-                            font.bold: true
-                            font.pixelSize: 22
-                            color: textMain
-                            Layout.alignment: Qt.AlignHCenter
-                            Layout.bottomMargin: 10
-                        }
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 24
+                            spacing: 14
 
-                        TextField {
-                            id: txtStaffName
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 50
-                            placeholderText: "Họ và tên (VD: Nguyễn Văn A)"
-                            font.pixelSize: 15
-                            leftPadding: 15
-                            background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
-                        }
+                            Text {
+                                text: "Cấp Tài Khoản Thu Ngân 🌸"
+                                font.bold: true
+                                font.pixelSize: 19
+                                color: root.textMain
+                            }
 
-                        TextField {
-                            id: txtStaffUser
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 50
-                            placeholderText: "Tên đăng nhập (VD: nva)"
-                            font.pixelSize: 15
-                            leftPadding: 15
-                            background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
-                        }
+                            Text {
+                                text: "Mật khẩu được mã hóa PBKDF2-HMAC-SHA256 kèm salt ngẫu nhiên trước khi lưu."
+                                font.pixelSize: 12
+                                color: root.textSub
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
 
-                        TextField {
-                            id: txtStaffPass
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 50
-                            placeholderText: "Mật khẩu"
-                            echoMode: TextInput.Password
-                            font.pixelSize: 15
-                            leftPadding: 15
-                            background: Rectangle { radius: 8; color: inputBg; border.color: borderSoft; border.width: 1 }
-                        }
-
-                        Text {
-                            id: lblStaffStatus
-                            text: ""
-                            color: "#2ECC71"
-                            visible: false
-                            font.pixelSize: 14
-                            font.bold: true
-                            wrapMode: Text.WordWrap
-                            horizontalAlignment: Text.AlignHCenter
-                            Layout.fillWidth: true
-                        }
-
-                        Button {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 50
-                            Layout.topMargin: 10
-                            text: "TẠO TÀI KHOẢN"
-                            background: Rectangle { color: primary; radius: 8 }
-                            contentItem: Text { text: parent.text; color: "white"; font.bold: true; font.pixelSize: 15; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            onClicked: {
-                                var fullName = txtStaffName.text.trim()
-                                var username = txtStaffUser.text.trim()
-                                var password = txtStaffPass.text
-
-                                if (fullName === "" || username === "" || password === "") {
-                                    lblStaffStatus.text = "⚠ Vui lòng nhập đầy đủ họ tên, tên đăng nhập và mật khẩu!"
-                                    lblStaffStatus.color = "#FF4D4F"
-                                    lblStaffStatus.visible = true
-                                    return
+                            TextField {
+                                id: txtStaffName
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 46
+                                placeholderText: "Họ và tên (VD: Nguyễn Văn A)"
+                                font.pixelSize: 14
+                                color: root.textMain
+                                leftPadding: 14
+                                background: Rectangle {
+                                    radius: 12
+                                    color: root.inputBg
+                                    border.color: txtStaffName.activeFocus ? root.primary : root.primarySoft
+                                    border.width: txtStaffName.activeFocus ? 2 : 1
                                 }
+                            }
 
-                                var ok = DBManager.addUser(username, password, fullName)
-                                if (ok) {
-                                    lblStaffStatus.text = "✅ Tạo tài khoản thu ngân thành công!"
-                                    lblStaffStatus.color = "#2ECC71"
-                                    lblStaffStatus.visible = true
-                                    txtStaffName.text = ""
-                                    txtStaffUser.text = ""
-                                    txtStaffPass.text = ""
-                                } else {
-                                    lblStaffStatus.text = "❌ " + (DBManager.lastError !== "" ? DBManager.lastError : "Không thể tạo tài khoản!")
-                                    lblStaffStatus.color = "#FF4D4F"
-                                    lblStaffStatus.visible = true
+                            TextField {
+                                id: txtStaffUser
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 46
+                                placeholderText: "Tên đăng nhập (3-32 ký tự, VD: thungan01)"
+                                font.pixelSize: 14
+                                color: root.textMain
+                                leftPadding: 14
+                                background: Rectangle {
+                                    radius: 12
+                                    color: root.inputBg
+                                    border.color: txtStaffUser.activeFocus ? root.primary : root.primarySoft
+                                    border.width: txtStaffUser.activeFocus ? 2 : 1
+                                }
+                            }
+
+                            TextField {
+                                id: txtStaffPass
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 46
+                                placeholderText: "Mật khẩu (tối thiểu 6 ký tự)"
+                                echoMode: TextInput.Password
+                                font.pixelSize: 14
+                                color: root.textMain
+                                leftPadding: 14
+                                background: Rectangle {
+                                    radius: 12
+                                    color: root.inputBg
+                                    border.color: txtStaffPass.activeFocus ? root.primary : root.primarySoft
+                                    border.width: txtStaffPass.activeFocus ? 2 : 1
+                                }
+                            }
+
+                            Text {
+                                id: lblStaffStatus
+                                text: ""
+                                color: root.successColor
+                                visible: false
+                                font.pixelSize: 13
+                                font.bold: true
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+
+                            Button {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 48
+                                Layout.topMargin: 4
+                                text: "+ TẠO TÀI KHOẢN THU NGÂN"
+                                background: Rectangle {
+                                    color: parent.hovered ? root.primaryHover : root.primary
+                                    radius: 12
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "white"
+                                    font.bold: true
+                                    font.pixelSize: 14
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                onClicked: {
+                                    var fullName = txtStaffName.text.trim()
+                                    var username = txtStaffUser.text.trim()
+                                    var password = txtStaffPass.text
+
+                                    if (fullName === "" || username === "" || password === "") {
+                                        lblStaffStatus.text = "⚠ Vui lòng nhập đầy đủ họ tên, tên đăng nhập và mật khẩu!"
+                                        lblStaffStatus.color = root.dangerColor
+                                        lblStaffStatus.visible = true
+                                        return
+                                    }
+
+                                    if (DBManager.addUser(username, password, fullName)) {
+                                        lblStaffStatus.text = "✅ Tạo tài khoản \"" + username + "\" thành công!"
+                                        lblStaffStatus.color = "#1E8449"
+                                        lblStaffStatus.visible = true
+                                        txtStaffName.text = ""
+                                        txtStaffUser.text = ""
+                                        txtStaffPass.text = ""
+                                        root.refreshStaffList()
+                                        root.showToast("Đã cấp tài khoản thu ngân \"" + username + "\"!", false)
+                                    } else {
+                                        var err = DBManager.lastError !== "" ? DBManager.lastError : "Không thể tạo tài khoản!"
+                                        lblStaffStatus.text = "❌ " + err
+                                        lblStaffStatus.color = root.dangerColor
+                                        lblStaffStatus.visible = true
+                                        root.showToast(err, true)
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillHeight: true }
+                        }
+                    }
+
+                    // CỘT PHẢI: DANH SÁCH NHÂN SỰ HIỆN CÓ
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: 16
+                        color: root.surface
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 24
+                            spacing: 14
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: "Danh Sách Tài Khoản Nhân Sự (" + root.staffList.length + ")"
+                                    font.bold: true
+                                    font.pixelSize: 19
+                                    color: root.textMain
+                                    Layout.fillWidth: true
+                                }
+                                Button {
+                                    text: "↻ Làm mới"
+                                    Layout.preferredHeight: 34
+                                    Layout.preferredWidth: 96
+                                    background: Rectangle {
+                                        color: parent.hovered ? root.primarySoft : root.inputBg
+                                        radius: 10
+                                    }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.primary
+                                        font.bold: true
+                                        font.pixelSize: 13
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: root.refreshStaffList()
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.primarySoft }
+
+                            ListView {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                model: root.staffList
+                                spacing: 10
+
+                                delegate: Rectangle {
+                                    width: ListView.view.width
+                                    height: 68
+                                    radius: 12
+                                    color: root.inputBg
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 14
+                                        anchors.rightMargin: 12
+                                        spacing: 12
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 42
+                                            Layout.preferredHeight: 42
+                                            radius: 21
+                                            color: modelData.role === "Admin" ? root.primarySoft : "#E6F7FF"
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: modelData.role === "Admin" ? "👑" : "👤"
+                                                font.pixelSize: 20
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 3
+                                            RowLayout {
+                                                spacing: 8
+                                                Text {
+                                                    text: modelData.fullName
+                                                    font.bold: true
+                                                    font.pixelSize: 15
+                                                    color: root.textMain
+                                                }
+                                                Rectangle {
+                                                    Layout.preferredHeight: 20
+                                                    Layout.preferredWidth: roleBadgeTxt.implicitWidth + 14
+                                                    radius: 10
+                                                    color: modelData.role === "Admin" ? root.primary : "#52C41A"
+                                                    Text {
+                                                        id: roleBadgeTxt
+                                                        anchors.centerIn: parent
+                                                        text: modelData.role === "Admin" ? "Admin" : "Thu ngân"
+                                                        color: "white"
+                                                        font.pixelSize: 11
+                                                        font.bold: true
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                text: "@" + modelData.username + (modelData.createdAt ? (" • Tạo: " + modelData.createdAt) : "")
+                                                font.pixelSize: 12
+                                                color: root.textSub
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "Đặt lại MK"
+                                            Layout.preferredHeight: 34
+                                            Layout.preferredWidth: 88
+                                            background: Rectangle {
+                                                color: parent.hovered ? root.primarySoft : root.surface
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: root.primary
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            onClicked: {
+                                                root.pendingUserId = modelData.userId
+                                                root.pendingUserName = modelData.username
+                                                root.pendingUserFullName = modelData.fullName
+                                                txtResetPass.text = ""
+                                                lblResetPassErr.visible = false
+                                                resetStaffPassDialog.open()
+                                            }
+                                        }
+
+                                        Button {
+                                            text: "Xóa"
+                                            visible: modelData.role !== "Admin" && modelData.userId !== DBManager.currentUserId
+                                            Layout.preferredHeight: 34
+                                            Layout.preferredWidth: 54
+                                            background: Rectangle {
+                                                color: parent.hovered ? "#FFD6D6" : root.dangerSoft
+                                                radius: 8
+                                            }
+                                            contentItem: Text {
+                                                text: parent.text
+                                                color: root.dangerColor
+                                                font.bold: true
+                                                font.pixelSize: 12
+                                                horizontalAlignment: Text.AlignHCenter
+                                                verticalAlignment: Text.AlignVCenter
+                                            }
+                                            onClicked: {
+                                                root.pendingUserId = modelData.userId
+                                                root.pendingUserName = modelData.username
+                                                root.pendingUserFullName = modelData.fullName
+                                                confirmDeleteUserDialog.open()
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // CÁC HỘP THOẠI (DIALOGS) XÁC NHẬN & CHỈNH SỬA
+    // =========================================================================
+
+    // 1. Sửa tên danh mục
+    Dialog {
+        id: editCategoryDialog
+        title: "Sửa tên danh mục"
+        modal: true
+        anchors.centerIn: parent
+        width: 380
+        standardButtons: Dialog.Save | Dialog.Cancel
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            Text { text: "Nhập tên mới cho danh mục:"; color: root.textMain; font.pixelSize: 14 }
+            TextField {
+                id: txtEditCatName
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                placeholderText: "Tên danh mục..."
+                font.pixelSize: 14
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+        }
+
+        onAccepted: {
+            var newName = txtEditCatName.text.trim()
+            if (DBManager.updateCategory(root.pendingCategoryId, newName)) {
+                root.refreshCategoriesAndProducts()
+                root.showToast("Đã đổi tên danh mục thành \"" + newName + "\"!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể sửa danh mục!", true)
+            }
+        }
+    }
+
+    // 2. Xác nhận xóa danh mục
+    Dialog {
+        id: confirmDeleteCategoryDialog
+        title: "Xác nhận xóa danh mục"
+        modal: true
+        anchors.centerIn: parent
+        width: 420
+        standardButtons: Dialog.Yes | Dialog.Cancel
+
+        Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: root.textMain
+            font.pixelSize: 14
+            text: "Bạn có chắc chắn muốn xóa danh mục \"" + root.pendingCategoryName + "\"?\n\n"
+                  + (root.pendingCategoryProductCount > 0
+                     ? ("⚠ Có " + root.pendingCategoryProductCount + " món ăn thuộc danh mục này cũng sẽ bị xóa khỏi thực đơn (lịch sử hóa đơn cũ vẫn được giữ nguyên).")
+                     : "Danh mục này hiện chưa có món ăn nào.")
+        }
+
+        onAccepted: {
+            if (DBManager.deleteCategory(root.pendingCategoryId)) {
+                root.refreshCategoriesAndProducts()
+                root.showToast("Đã xóa danh mục \"" + root.pendingCategoryName + "\"!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể xóa danh mục!", true)
+            }
+        }
+    }
+
+    // 3. Sửa thông tin món ăn
+    Dialog {
+        id: editProductDialog
+        title: "Chỉnh sửa món ăn"
+        modal: true
+        anchors.centerIn: parent
+        width: 460
+        standardButtons: Dialog.Save | Dialog.Cancel
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 12
+
+            Text { text: "Danh mục:"; color: root.textSub; font.pixelSize: 12; font.bold: true }
+            ComboBox {
+                id: cbEditProdCategory
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                model: adminCategoryModel
+                textRole: "categoryName"
+                valueRole: "categoryId"
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+
+            Text { text: "Tên món:"; color: root.textSub; font.pixelSize: 12; font.bold: true }
+            TextField {
+                id: txtEditProdName
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                font.pixelSize: 14
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+
+            Text { text: "Giá bán (VND):"; color: root.textSub; font.pixelSize: 12; font.bold: true }
+            TextField {
+                id: txtEditProdPrice
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                font.pixelSize: 14
+                validator: DoubleValidator { bottom: 0.01; decimals: 2; notation: DoubleValidator.StandardNotation }
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+
+            Text { text: "Hình ảnh (đường dẫn hoặc URL):"; color: root.textSub; font.pixelSize: 12; font.bold: true }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 42
+                    Layout.preferredHeight: 42
+                    radius: 8
+                    color: root.inputBg
+                    clip: true
+                    Image {
+                        id: editPreviewImg
+                        anchors.fill: parent
+                        source: txtEditProdImage.text.trim() !== "" ? DBManager.toImageUrl(txtEditProdImage.text.trim()) : ""
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        visible: status === Image.Ready
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        text: "🍵"
+                        font.pixelSize: 18
+                        visible: editPreviewImg.status !== Image.Ready
+                    }
+                }
+                TextField {
+                    id: txtEditProdImage
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    font.pixelSize: 13
+                    background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+                }
+                Button {
+                    text: "📁 Chọn"
+                    Layout.preferredWidth: 80
+                    Layout.preferredHeight: 42
+                    onClicked: {
+                        root.imagePickerTarget = "edit"
+                        imageFileDialog.open()
+                    }
+                }
+            }
+
+            CheckBox {
+                id: chkEditProdAvail
+                text: "Đang còn hàng (hiển thị mở bán trên POS)"
+                checked: true
+            }
+        }
+
+        onAccepted: {
+            var catId = cbEditProdCategory.currentValue
+            var name = txtEditProdName.text.trim()
+            var price = parseFloat(txtEditProdPrice.text.trim().replace(",", "."))
+            if (catId === undefined || catId <= 0 || name === "" || isNaN(price) || price <= 0) {
+                root.showToast("Thông tin món ăn chưa hợp lệ (kiểm tra danh mục, tên và giá > 0)!", true)
+                return
+            }
+            if (DBManager.updateProduct(root.pendingProductId, catId, name, price, txtEditProdImage.text.trim(), chkEditProdAvail.checked)) {
+                root.productModel.refresh()
+                root.showToast("Đã cập nhật món \"" + name + "\"!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể cập nhật món ăn!", true)
+            }
+        }
+    }
+
+    // 4. Xác nhận xóa món ăn
+    Dialog {
+        id: confirmDeleteProductDialog
+        title: "Xác nhận xóa món ăn"
+        modal: true
+        anchors.centerIn: parent
+        width: 400
+        standardButtons: Dialog.Yes | Dialog.Cancel
+
+        Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: root.textMain
+            font.pixelSize: 14
+            text: "Bạn có chắc chắn muốn xóa món \"" + root.pendingProductName + "\" khỏi thực đơn?\n(Các hóa đơn lịch sử đã bán món này vẫn được bảo toàn.)"
+        }
+
+        onAccepted: {
+            if (DBManager.deleteProduct(root.pendingProductId)) {
+                root.productModel.refresh()
+                root.showToast("Đã xóa món \"" + root.pendingProductName + "\"!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể xóa món ăn!", true)
+            }
+        }
+    }
+
+    // 5. Đặt lại mật khẩu nhân viên
+    Dialog {
+        id: resetStaffPassDialog
+        title: "Đặt lại mật khẩu nhân viên"
+        modal: true
+        anchors.centerIn: parent
+        width: 400
+        standardButtons: Dialog.Cancel
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            Text {
+                text: "Đặt mật khẩu mới cho " + root.pendingUserFullName + " (@" + root.pendingUserName + "):"
+                wrapMode: Text.WordWrap
+                color: root.textMain
+                font.pixelSize: 14
+                Layout.fillWidth: true
+            }
+            TextField {
+                id: txtResetPass
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                placeholderText: "Mật khẩu mới (tối thiểu 6 ký tự)"
+                echoMode: TextInput.Password
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+            Text {
+                id: lblResetPassErr
+                visible: false
+                color: root.dangerColor
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Button {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                text: "LƯU MẬT KHẨU MỚI"
+                background: Rectangle { color: root.primary; radius: 10 }
+                contentItem: Text { text: parent.text; color: "white"; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                onClicked: {
+                    if (DBManager.resetUserPassword(root.pendingUserId, txtResetPass.text)) {
+                        resetStaffPassDialog.close()
+                        root.showToast("Đã đặt lại mật khẩu cho @" + root.pendingUserName + "!", false)
+                    } else {
+                        lblResetPassErr.text = DBManager.lastError
+                        lblResetPassErr.visible = true
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. Xác nhận xóa nhân viên
+    Dialog {
+        id: confirmDeleteUserDialog
+        title: "Xác nhận xóa tài khoản"
+        modal: true
+        anchors.centerIn: parent
+        width: 400
+        standardButtons: Dialog.Yes | Dialog.Cancel
+
+        Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            color: root.textMain
+            font.pixelSize: 14
+            text: "Bạn có chắc muốn xóa tài khoản thu ngân \"" + root.pendingUserFullName + "\" (@" + root.pendingUserName + ")?\nLịch sử các hóa đơn do nhân viên này lập vẫn được giữ nguyên."
+        }
+
+        onAccepted: {
+            if (DBManager.deleteUser(root.pendingUserId)) {
+                root.refreshStaffList()
+                root.showToast("Đã xóa tài khoản @" + root.pendingUserName + "!", false)
+            } else {
+                root.showToast(DBManager.lastError !== "" ? DBManager.lastError : "Không thể xóa tài khoản!", true)
+            }
+        }
+    }
+
+    // 7. Đổi mật khẩu Admin đang đăng nhập
+    Dialog {
+        id: changeOwnPassDialog
+        title: "Đổi mật khẩu tài khoản hiện tại"
+        modal: true
+        anchors.centerIn: parent
+        width: 400
+        standardButtons: Dialog.Cancel
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            TextField {
+                id: txtOldPass
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                placeholderText: "Mật khẩu hiện tại"
+                echoMode: TextInput.Password
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+            TextField {
+                id: txtNewOwnPass
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                placeholderText: "Mật khẩu mới (tối thiểu 6 ký tự)"
+                echoMode: TextInput.Password
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+            TextField {
+                id: txtConfirmOwnPass
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                placeholderText: "Nhập lại mật khẩu mới"
+                echoMode: TextInput.Password
+                background: Rectangle { radius: 10; color: root.inputBg; border.color: root.primarySoft; border.width: 1 }
+            }
+            Text {
+                id: lblOwnPassError
+                visible: false
+                color: root.dangerColor
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Button {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+                text: "CẬP NHẬT MẬT KHẨU"
+                background: Rectangle { color: root.primary; radius: 10 }
+                contentItem: Text { text: parent.text; color: "white"; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                onClicked: {
+                    if (txtNewOwnPass.text !== txtConfirmOwnPass.text) {
+                        lblOwnPassError.text = "Mật khẩu xác nhận không khớp!"
+                        lblOwnPassError.visible = true
+                        return
+                    }
+                    if (DBManager.changePassword(txtOldPass.text, txtNewOwnPass.text)) {
+                        changeOwnPassDialog.close()
+                        root.showToast("Đã cập nhật mật khẩu thành công!", false)
+                    } else {
+                        lblOwnPassError.text = DBManager.lastError
+                        lblOwnPassError.visible = true
                     }
                 }
             }

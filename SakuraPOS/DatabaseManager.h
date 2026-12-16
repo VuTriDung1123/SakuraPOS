@@ -43,6 +43,7 @@ public:
     bool isPostgres() const { return m_isPostgres; }
     Q_INVOKABLE QString getLastError() const { return m_lastError; }
     Q_INVOKABLE QString toImageUrl(const QString& rawPath) const { return normalizeImageUrl(rawPath); }
+    Q_INVOKABLE QString urlToLocalPath(const QString& urlStr) const;
     static QString normalizeImageUrl(const QString& rawPath);
 
     // Trạng thái phiên làm việc
@@ -61,13 +62,20 @@ public:
 
     // --- Phân hệ Admin (Bắt buộc quyền Admin ở Backend) ---
     Q_INVOKABLE bool addCategory(const QString& categoryName);
+    Q_INVOKABLE bool updateCategory(int categoryId, const QString& newName);
+    Q_INVOKABLE int getProductCountInCategory(int categoryId);
     Q_INVOKABLE bool deleteCategory(int categoryId);
     Q_INVOKABLE bool addProduct(int categoryId, const QString& name, double price, const QString& imagePath);
+    Q_INVOKABLE bool updateProduct(int productId, int categoryId, const QString& name, double price, const QString& imagePath, bool isAvailable);
+    Q_INVOKABLE bool setProductAvailability(int productId, bool isAvailable);
     Q_INVOKABLE bool deleteProduct(int productId);
     Q_INVOKABLE QVariantList getAllOrders();
 
     // --- Phân hệ Nhân viên (Bắt buộc quyền Admin ở Backend) ---
     Q_INVOKABLE bool addUser(const QString& username, const QString& password, const QString& fullName);
+    Q_INVOKABLE QVariantList getAllUsers();
+    Q_INVOKABLE bool deleteUser(int userId);
+    Q_INVOKABLE bool resetUserPassword(int userId, const QString& newPassword);
 
     // 2. Phân hệ Menu (Lấy danh mục & Món ăn)
     QVariantList getCategories();
