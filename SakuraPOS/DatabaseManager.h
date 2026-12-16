@@ -44,6 +44,7 @@ public:
     Q_INVOKABLE QString getLastError() const { return m_lastError; }
     Q_INVOKABLE QString toImageUrl(const QString& rawPath) const { return normalizeImageUrl(rawPath); }
     Q_INVOKABLE QString urlToLocalPath(const QString& urlStr) const;
+    Q_INVOKABLE bool saveTextFile(const QString& filePath, const QString& content);
     static QString normalizeImageUrl(const QString& rawPath);
 
     // Trạng thái phiên làm việc

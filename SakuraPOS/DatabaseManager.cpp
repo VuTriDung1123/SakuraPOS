@@ -158,6 +158,35 @@ QString DatabaseManager::urlToLocalPath(const QString& urlStr) const
     return trimmed;
 }
 
+bool DatabaseManager::saveTextFile(const QString& filePath, const QString& content)
+{
+    clearLastError();
+    if (!requireAuthenticated(QStringLiteral("lưu tệp hóa đơn/báo cáo"))) {
+        return false;
+    }
+
+    const QString localPath = urlToLocalPath(filePath);
+    if (localPath.isEmpty()) {
+        setLastError(QStringLiteral("Đường dẫn lưu tệp không hợp lệ."));
+        return false;
+    }
+
+    QFileInfo info(localPath);
+    QDir().mkpath(info.absolutePath());
+
+    QFile file(localPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        setLastError(QStringLiteral("Không thể ghi tệp '%1': %2").arg(localPath, file.errorString()));
+        return false;
+    }
+
+    // Ghi UTF-8 BOM để mở trực tiếp trên Windows / Excel không bị lỗi font tiếng Việt
+    file.write("\xEF\xBB\xBF");
+    file.write(content.toUtf8());
+    file.close();
+    return true;
+}
+
 bool DatabaseManager::constantTimeEquals(const QByteArray& a, const QByteArray& b)
 {
     if (a.size() != b.size()) {
